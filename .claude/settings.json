@@ -1,0 +1,17 @@
+{
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for f in \"$CLAUDE_PROJECT_DIR\"/.claude-local/*.md; do [ -f \"$f\" ] && { echo \"===== $f =====\"; cat \"$f\"; }; done; exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}

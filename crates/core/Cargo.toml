@@ -1,0 +1,12 @@
+[package]
+# Folder stays `core` (REQUIREMENTS §7.1); package renamed to avoid clashing with std `core`.
+# Package name doubles as the exe name until D-04 is decided.
+name = "custom-windows-message"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
