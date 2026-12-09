@@ -1,0 +1,4 @@
+/target
+# Local-only notes for Claude (auto-loaded by the SessionStart hook)
+/.claude-local/
+/.claude/settings.local.json
