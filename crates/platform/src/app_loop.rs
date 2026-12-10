@@ -26,8 +26,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_UNCLOAKED, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
     PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP,
-    WNDCLASSW,
+    SPI_SETWORKAREA, TranslateMessage, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
 };
 
 use crate::tray::{MenuItem, Tray};
@@ -42,6 +42,7 @@ pub enum WindowEvent {
     Uncloaked,
     /// Also sent if a watched window is destroyed without being cloaked first.
     Cloaked,
+    /// Also sent for the watched window when the display layout or work area changes.
     Moved,
 }
 
@@ -249,6 +250,15 @@ unsafe extern "system" fn window_proc(
             }
             // SAFETY: no preconditions.
             unsafe { PostQuitMessage(0) };
+            0
+        }
+        // FR-04: monitors or the taskbar changed; let the app re-place the watched toast.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE
+            if message == WM_DISPLAYCHANGE || wparam == SPI_SETWORKAREA as WPARAM =>
+        {
+            if let Some(window) = watched_window() {
+                with_app(|app| app.window_event(WindowEvent::Moved, window));
+            }
             0
         }
         // Explorer restarted and forgot our icon.

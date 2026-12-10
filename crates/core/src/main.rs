@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use platform::{
-    App, Flow, MenuItem, Point, ToastLocator, Tray, WindowEvent, WindowId, WindowInfo, autostart,
+    App, Flow, MenuItem, ToastLocator, Tray, WindowEvent, WindowId, WindowInfo, autostart,
 };
 
 use crate::geometry::{find_monitor, monitor_number, target};
@@ -58,16 +58,12 @@ impl Resident {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        // Read fresh every time, so monitor and resolution changes need no handling.
+        // Read fresh every time; platform sends `Moved` when the monitor layout changes.
         let Some(monitor) = find_monitor(&platform::monitors(), session.monitor) else {
             return;
         };
-        let current = Point {
-            x: info.rect.left,
-            y: info.rect.top,
-        };
         let wanted = target(monitor.work_area, info.rect, &self.settings.config);
-        if session.should_move(current, wanted, info.cloaked) {
+        if session.should_move(info.rect, wanted, info.cloaked) {
             platform::move_window(session.id, wanted);
         }
     }

@@ -22,6 +22,7 @@ use platform::{
     foreground_monitor, monitors, move_window, os_build, query_window, run, single_instance,
     toast_locator_for,
 };
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::{
     GR_USEROBJECTS, GetCurrentProcess, GetCurrentThreadId, GetGuiResources, GetProcessHandleCount,
 };
@@ -29,7 +30,8 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    FindWindowExW, GetWindowThreadProcessId, PostMessageW, SMTO_NORMAL, SPI_SETWORKAREA,
+    SendMessageTimeoutW, WM_CLOSE, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
 };
 
 // ---- harness ---------------------------------------------------------------
@@ -77,23 +79,28 @@ fn thread_id() -> u32 {
     unsafe { GetCurrentThreadId() }
 }
 
-/// Sends `WM_CLOSE` to the hidden window of the `run` call on thread `tid`.
-/// Matching the thread avoids closing a real running instance of the app.
-fn close_loop(tid: u32) {
+/// The hidden window of the `run` call on thread `tid`. Matching the thread avoids
+/// touching a real running instance of the app.
+fn hidden_window_of(tid: u32) -> Option<HWND> {
     let class: Vec<u16> = "custom-windows-message.hidden\0".encode_utf16().collect();
     let mut hwnd = null_mut();
     loop {
         // SAFETY: the class name is NUL-terminated; null parent means top level.
         hwnd = unsafe { FindWindowExW(null_mut(), hwnd, class.as_ptr(), null()) };
         if hwnd.is_null() {
-            return;
+            return None;
         }
         // SAFETY: a null pid pointer is allowed.
         if unsafe { GetWindowThreadProcessId(hwnd, null_mut()) } == tid {
-            // SAFETY: WM_CLOSE carries no pointers.
-            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
-            return;
+            return Some(hwnd);
         }
+    }
+}
+
+fn close_loop(tid: u32) {
+    if let Some(hwnd) = hidden_window_of(tid) {
+        // SAFETY: WM_CLOSE carries no pointers.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
     }
 }
 
@@ -309,6 +316,103 @@ fn balloon_toast_is_detected_moved_and_released() {
         "toast never reported the requested position {target:?}"
     );
     assert!(seen.cloaked, "no Cloaked event for the toast within 60s");
+    assert!(!watchdog.fired());
+}
+
+// ---- display / work area changes (FR-04) ------------------------------------
+
+/// Sends the message to our own hidden window only (never `HWND_BROADCAST`: nothing
+/// on the system changed) and returns how many `Moved` events it caused. Sent rather
+/// than posted: it returns after the handler ran, and `WM_SETTINGCHANGE` carries a
+/// pointer parameter.
+fn moved_caused_by(tid: u32, moved: &AtomicUsize, message: u32, wparam: usize) -> usize {
+    let hwnd = hidden_window_of(tid).expect("hidden window");
+    let before = moved.load(Ordering::SeqCst);
+    // SAFETY: `hwnd` is our own window; a null lparam is valid for both messages.
+    let sent =
+        unsafe { SendMessageTimeoutW(hwnd, message, wparam, 0, SMTO_NORMAL, 5000, null_mut()) };
+    assert_ne!(sent, 0, "message {message:#x} was not delivered");
+    moved.load(Ordering::SeqCst) - before
+}
+
+#[test]
+#[ignore = "needs a desktop session with notifications turned on; shows a real toast"]
+fn display_and_work_area_changes_report_moved_only_while_following() {
+    let locator =
+        toast_locator_for(os_build().expect("RtlGetVersion")).expect("this test needs Windows 11");
+    let moved = Arc::new(AtomicUsize::new(0));
+    let following = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+
+    let tid = thread_id();
+    let (count, follow, release) = (moved.clone(), following.clone(), released.clone());
+    let driver = thread::spawn(move || {
+        let result = std::panic::catch_unwind(|| {
+            assert!(
+                wait_until(|| follow.load(Ordering::SeqCst)),
+                "no toast to follow (Do not disturb?)"
+            );
+            // Wait out the slide-in animation, so that its location events are not counted.
+            let mut last = usize::MAX;
+            while last != count.load(Ordering::SeqCst) {
+                last = count.load(Ordering::SeqCst);
+                thread::sleep(Duration::from_secs(1));
+            }
+            let all = || {
+                [
+                    (WM_SETTINGCHANGE, 0),
+                    (WM_SETTINGCHANGE, SPI_SETWORKAREA as usize),
+                    (WM_DISPLAYCHANGE, 32),
+                ]
+                .map(|(message, wparam)| moved_caused_by(tid, &count, message, wparam))
+            };
+            let during = all();
+            assert!(!release.load(Ordering::SeqCst), "toast closed too early");
+            assert_eq!(during, [0, 1, 1], "while following");
+            // A toast stays for about 5 s by default, longer if the user chose so.
+            assert!(
+                (0..6).any(|_| wait_until(|| release.load(Ordering::SeqCst))),
+                "the toast was not cloaked"
+            );
+            assert_eq!(all(), [0, 0, 0], "after the followed toast is gone");
+        });
+        close_loop(tid);
+        result
+    });
+
+    let mut toast = None;
+    let app = TestApp {
+        started: Box::new(|tray| tray.notify("platform test", "display change test toast")),
+        window: Box::new(move |event, window| match event {
+            WindowEvent::Uncloaked => {
+                let is_toast =
+                    toast.is_none() && query_window(window).is_some_and(|i| locator.is_toast(&i));
+                if is_toast {
+                    toast = Some(window);
+                    following.store(true, Ordering::SeqCst);
+                }
+                is_toast
+            }
+            WindowEvent::Moved => {
+                moved.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+            WindowEvent::Cloaked => {
+                if toast == Some(window) {
+                    released.store(true, Ordering::SeqCst);
+                }
+                false
+            }
+        }),
+        ..Default::default()
+    };
+
+    let dir = TempDir::new("display");
+    let watchdog = Watchdog::new(Duration::from_secs(60));
+    run(Box::new(app), "platform test", &dir.0).expect("run() failed");
+    if let Err(panic) = driver.join().expect("driver thread") {
+        std::panic::resume_unwind(panic);
+    }
     assert!(!watchdog.fired());
 }
 
