@@ -46,7 +46,7 @@ monitor = primary        # primary | cursor | foreground | 1..64 (DISPLAYn)
 | 3 | 옵트인 모듈: 자체 창으로 표시, "확인할 때까지 표시" |
 | 4 | Windows 10 22H2 지원 |
 
-자세한 내용은 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), 결정 기록은 [docs/DECISIONS.md](docs/DECISIONS.md)를 참고하세요.
+자세한 내용은 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), 결정 기록은 [docs/DECISIONS.md](docs/DECISIONS.md), 코드를 읽는 순서는 [docs/REVIEW_GUIDE.md](docs/REVIEW_GUIDE.md)를 참고하세요.
 
 ## 구조
 
