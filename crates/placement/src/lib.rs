@@ -131,6 +131,74 @@ mod tests {
     }
 
     #[test]
+    fn every_anchor_on_a_portrait_monitor_with_negative_origin() {
+        use Anchor::*;
+        // 1032x1920: the work area starts right of a taskbar on the left edge.
+        let area = Rect {
+            left: -1032,
+            top: -500,
+            right: 0,
+            bottom: 1420,
+        };
+        let window = Size {
+            width: 32,
+            height: 20,
+        };
+
+        for (anchor, x, y) in [
+            (TopLeft, -1032, -500),
+            (TopCenter, -532, -500),
+            (TopRight, -32, -500),
+            (MiddleLeft, -1032, 450),
+            (MiddleCenter, -532, 450),
+            (MiddleRight, -32, 450),
+            (BottomLeft, -1032, 1400),
+            (BottomCenter, -532, 1400),
+            (BottomRight, -32, 1400),
+        ] {
+            let got = place(area, window, anchor, Point { x: 0, y: 0 });
+            assert_eq!(got, Point { x, y }, "{anchor:?}");
+        }
+        // Offset pushes past the left/top edge: clamped back in.
+        let out = Point { x: -50, y: -50 };
+        assert_eq!(
+            place(area, window, TopLeft, out),
+            Point { x: -1032, y: -500 }
+        );
+    }
+
+    #[test]
+    fn window_larger_than_work_area_aligns_left_top() {
+        let area = Rect {
+            left: -800,
+            top: -600,
+            right: 0,
+            bottom: 0,
+        };
+        let large = Size {
+            width: 801,
+            height: 900,
+        };
+        let corner = Point { x: -800, y: -600 };
+
+        for anchor in [Anchor::TopLeft, Anchor::MiddleCenter, Anchor::BottomRight] {
+            for d in [-5000, 0, 5000] {
+                let got = place(area, large, anchor, Point { x: d, y: d });
+                assert_eq!(got, corner, "{anchor:?} offset {d}");
+            }
+        }
+        // Only one axis too large: the other one still follows the anchor.
+        let wide = Size {
+            width: 801,
+            height: 100,
+        };
+        assert_eq!(
+            place(area, wide, Anchor::BottomRight, Point { x: 0, y: 0 }),
+            Point { x: -800, y: -100 }
+        );
+    }
+
+    #[test]
     fn extreme_input_does_not_overflow() {
         let area = Rect {
             left: i32::MIN,
