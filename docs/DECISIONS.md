@@ -7,3 +7,8 @@
 | 2026-12-10 | D-04 프로젝트명: 확정 전까지 저장소명 `custom-windows-message` 사용 | 임시. exe 이름도 동일 |
 | 2026-12-10 | 상주 exe crate: 폴더 `crates/core`, 패키지명 `custom-windows-message` | `core`는 Rust 표준 라이브러리와 이름 충돌 |
 | 2026-12-10 | `.claude/`는 커밋, 비공개 메모는 `.claude-local/`(gitignore, 세션 시작 시 자동 로드) | 에이전트·설정 공유, 개인 메모 분리 |
+| 2026-12-10 | `windows-sys` 0.101 추가 (platform). feature는 쓰는 API만 켠다 | Win32 호출에 필수. 전이 의존은 `windows-link` 1개, 네트워크 없음 |
+| 2026-12-10 | 매니페스트는 `embed-resource` 대신 MSVC 링커 옵션(`/MANIFEST:EMBED`)으로 임베드 | 빌드 의존 crate 약 20개를 피함. 아이콘 리소스는 Phase 1 트레이 작업 때 다시 판단 |
+| 2026-12-11 | 토스트 판정: 클래스 + exe + 창 높이 < 작업 영역 높이 (임시, CHECKLIST C-05) | 알림 센터와 클래스·프로세스·스타일이 같음 |
+| 2026-12-11 | 전역 훅은 CLOAKED/UNCLOAKED만, LOCATIONCHANGE는 토스트 표시 중 그 pid/tid에만 | 전역 위치 이벤트는 커서 이동마다 깨어남 (NFR-P1) |
+| 2026-12-11 | NFR 목표 유지: Private Bytes 5MB 이하, exe 1MB 이하, 유휴 깨어남 0회 | 베이스라인 1.46MiB / 0.24MB / 이벤트 없는 구간 0회 |
