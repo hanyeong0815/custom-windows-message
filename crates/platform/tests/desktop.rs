@@ -67,7 +67,7 @@ impl App for TestApp {
     fn files_changed(&mut self, _tray: &Tray) {
         (self.changed)();
     }
-    fn started(&mut self, tray: &Tray) {
+    fn started(&mut self, tray: &Tray, _watching: bool) {
         (self.started)(tray);
     }
 }
@@ -160,7 +160,7 @@ fn wait_until(what: impl Fn() -> bool) -> bool {
 }
 
 /// Runs the loop on this thread and `driver` on another one, which starts once the
-/// folder watch is armed. The loop is closed when `driver` returns.
+/// app has started. The loop is closed when `driver` returns.
 fn run_with_driver<T: Send + 'static>(
     watch_dir: &Path,
     driver: impl FnOnce(&AtomicUsize) -> T + Send + 'static,
@@ -173,7 +173,7 @@ fn run_with_driver<T: Send + 'static>(
         started_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("App::started was not called");
-        // The watch is armed right after `started` returns.
+        // Let `started` return and the loop begin.
         thread::sleep(Duration::from_millis(500));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver(&changes)));
         close_loop(tid);
@@ -466,5 +466,5 @@ fn another_process_is_refused_while_the_guard_lives() {
 #[test]
 fn autostart_reports_a_missing_value_as_disabled() {
     let name = format!("cwm-platform-test-missing-{}", process::id());
-    assert!(!autostart::is_enabled(&name));
+    assert!(!autostart::is_enabled(&name, Path::new(r"C:\app.exe")));
 }

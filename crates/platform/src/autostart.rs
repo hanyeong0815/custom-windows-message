@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::ptr::null_mut;
 
@@ -14,9 +15,13 @@ use crate::wide;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-pub fn is_enabled(value_name: &str) -> bool {
+/// True only if the value starts this very `exe`: a moved exe counts as disabled.
+pub fn is_enabled(value_name: &str, exe: &Path) -> bool {
     let (key, name) = (wide(RUN_KEY), wide(value_name));
-    // SAFETY: both strings are NUL-terminated; null data pointers only test existence.
+    // Exactly as long as the expected command: a longer value fails the call.
+    let mut data = vec![0u16; wide(quoted(exe)).len()];
+    let mut bytes = size_of_val(data.as_slice()) as u32;
+    // SAFETY: both strings are NUL-terminated and `bytes` is the capacity of `data`.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -24,11 +29,19 @@ pub fn is_enabled(value_name: &str) -> bool {
             name.as_ptr(),
             RRF_RT_REG_SZ,
             null_mut(),
-            null_mut(),
-            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut bytes,
         )
     };
-    status == ERROR_SUCCESS
+    status == ERROR_SUCCESS && starts(&data, exe)
+}
+
+/// Compares a stored, NUL-terminated command with the one `enable` writes.
+fn starts(stored: &[u16], exe: &Path) -> bool {
+    let end = stored.iter().position(|&c| c == 0).unwrap_or(stored.len());
+    let stored = OsString::from_wide(stored.get(..end).unwrap_or_default());
+    // ponytail: ASCII-only case folding; the worst case is an unchecked menu item.
+    stored.eq_ignore_ascii_case(quoted(exe))
 }
 
 pub fn enable(value_name: &str, exe: &Path) -> io::Result<()> {
@@ -85,5 +98,13 @@ mod tests {
     fn quotes_the_exe_path() {
         let got = quoted(Path::new(r"C:\Program Files\app\app.exe"));
         assert_eq!(got, r#""C:\Program Files\app\app.exe""#);
+    }
+
+    #[test]
+    fn only_the_same_exe_counts_as_enabled() {
+        let exe = Path::new(r"C:\app\app.exe");
+        assert!(starts(&wide(r#""c:\APP\app.exe""#), exe));
+        assert!(!starts(&wide(r#""C:\old\app.exe""#), exe));
+        assert!(!starts(&wide(r"C:\app\app.exe"), exe));
     }
 }

@@ -18,7 +18,7 @@ pub use app_loop::{App, Flow, WindowEvent, run};
 pub use monitor::{Monitor, cursor_monitor, foreground_monitor, monitors};
 pub use os_version::os_build;
 pub use placement::{Point, Rect, Size};
-pub use shell::{InstanceGuard, single_instance};
+pub use shell::{InstanceGuard, open_in_notepad, single_instance};
 pub use toast_locator::{ToastLocator, toast_locator_for};
 pub use tray::{MenuItem, Tray};
 pub use window::{WindowId, WindowInfo, move_window, query_window};
