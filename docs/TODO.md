@@ -4,15 +4,15 @@
 
 | 구분 | 진행도 |
 |---|---|
-| Phase 0 (PoC) | 4 / 17 — **24%** |
+| Phase 0 (PoC) | 6 / 17 — **35%** |
 | Phase 1 (코어 MVP) | 0 / 13 — **0%** |
 | Phase 2 (확장) | 0 / 3 — **0%** |
 | Phase 3 (옵트인 모듈 B) | 0 / 5 — **0%** |
 | Phase 4 (Windows 10) | 0 / 2 — **0%** |
 | 배포 | 0 / 4 — **0%** |
-| **전체** | **4 / 44 — 9%** |
+| **전체** | **6 / 44 — 14%** |
 
-## Phase 0 — PoC (24%)
+## Phase 0 — PoC (35%)
 
 준비
 - [x] 개발 환경: rustup stable, MSVC, Windows SDK, rust-analyzer
@@ -20,8 +20,8 @@
 - [x] 문서 정리: README, DECISIONS, 라이선스 (D-01, D-02 결정)
 - [x] Claude 에이전트 8개와 워크플로 설정
 - [ ] 보조 도구 준비: Inspect.exe, Spy++, Process Explorer, cargo-deny
-- [ ] `windows-sys` 의존성 추가 (사용자 승인)
-- [ ] 매니페스트 임베드: asInvoker, PerMonitorV2 (`embed-resource` 승인 필요)
+- [x] `windows-sys` 의존성 추가 (사용자 승인)
+- [x] 매니페스트 임베드: asInvoker, PerMonitorV2 (링커 옵션 방식, 추가 crate 없음)
 
 PoC 체크리스트 (요건서 §8)
 - [ ] 토스트 창의 소유 프로세스·클래스명·스타일 확인, 언어 비의존 판정 조건 결정
