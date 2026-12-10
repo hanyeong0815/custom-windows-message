@@ -9,6 +9,11 @@ version = "0.1.0"
 [[package]]
 name = "custom-windows-message"
 version = "0.1.0"
+dependencies = [
+ "config",
+ "placement",
+ "platform",
+]
 
 [[package]]
 name = "placement"

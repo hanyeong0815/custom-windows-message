@@ -23,10 +23,11 @@ use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, TranslateMessage, WM_APP,
-    WM_CLOSE, WM_ENDSESSION, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WNDCLASSW,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_UNCLOAKED, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP,
+    WNDCLASSW,
 };
 
 use crate::tray::{MenuItem, Tray};
@@ -39,6 +40,7 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowEvent {
     Uncloaked,
+    /// Also sent if a watched window is destroyed without being cloaked first.
     Cloaked,
     Moved,
 }
@@ -57,16 +59,17 @@ pub trait App {
     fn command(&mut self, id: u32, tray: &Tray) -> Flow;
     /// Something in the watched folder changed. May fire more than once per save.
     fn files_changed(&mut self, tray: &Tray);
-    /// Called once after the tray exists (for startup warnings).
-    fn started(&mut self, tray: &Tray);
+    /// Called once after the tray exists and the folder watch is set up.
+    /// `watching` is false if the folder cannot be watched: `files_changed` never comes.
+    fn started(&mut self, tray: &Tray, watching: bool);
 }
 
 thread_local! {
     static APP: RefCell<Option<Box<dyn App>>> = const { RefCell::new(None) };
     // `Rc` so a handler can keep using the tray while the cell is not borrowed.
     static TRAY: RefCell<Option<Rc<Tray>>> = const { RefCell::new(None) };
-    // The window that has a location hook.
-    static WATCH: RefCell<Option<(WindowId, Hook)>> = const { RefCell::new(None) };
+    // The window being watched, with its location and destroy hooks.
+    static WATCH: RefCell<Option<(WindowId, [Hook; 2])>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -86,13 +89,17 @@ pub fn run(app: Box<dyn App>, tooltip: &str, watch_dir: &Path) -> io::Result<()>
     // SAFETY: the string is NUL-terminated.
     TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
     APP.set(Some(app));
+    // Armed before `started`: a change made after the app reads the file in
+    // `started` is reported, an earlier one is covered by that read.
+    let watch = ChangeWatch::new(watch_dir);
     let tray = Rc::new(Tray::new(window.0, TRAY_MESSAGE, tooltip));
     TRAY.set(Some(Rc::clone(&tray)));
     tray.add();
-    with_app(|app| app.started(&tray));
+    let watching = watch.is_some();
+    with_app(|app| app.started(&tray, watching));
     drop(tray); // the thread-local now holds the only reference
 
-    let result = message_loop(ChangeWatch::new(watch_dir));
+    let result = message_loop(watch);
 
     WATCH.set(None);
     TRAY.set(None); // removes the icon while its window still exists
@@ -153,8 +160,8 @@ fn watched_window() -> Option<WindowId> {
     WATCH.with(|cell| Some(cell.try_borrow().ok()?.as_ref()?.0))
 }
 
-/// Installs (`Some`) or removes (`None`) the location hook.
-fn set_watch(watch: Option<(WindowId, Hook)>) {
+/// Installs (`Some`) or removes (`None`) the hooks of the watched window.
+fn set_watch(watch: Option<(WindowId, [Hook; 2])>) {
     WATCH.with(|cell| {
         if let Ok(mut current) = cell.try_borrow_mut() {
             *current = watch;
@@ -162,14 +169,18 @@ fn set_watch(watch: Option<(WindowId, Hook)>) {
     });
 }
 
-/// Location events only from the thread that owns `window`, so that cursor and caret
-/// movement elsewhere never wakes us.
-fn location_hook(window: WindowId) -> Option<(WindowId, Hook)> {
+/// Location and destroy events only from the thread that owns `window`, so that cursor
+/// and caret movement elsewhere never wakes us.
+fn watch_hooks(window: WindowId) -> Option<(WindowId, [Hook; 2])> {
     // Both are non-zero; 0 would turn this into a global hook.
     let (pid, tid) = process_and_thread(window)?;
-    let event = EVENT_OBJECT_LOCATIONCHANGE;
-    let hook = Hook::new(event, event, pid, tid, Some(on_win_event))?;
-    Some((window, hook))
+    // Two single-event hooks: one range would also deliver everything in between.
+    let hook = |event| Hook::new(event, event, pid, tid, Some(on_win_event));
+    let hooks = [
+        hook(EVENT_OBJECT_LOCATIONCHANGE)?,
+        hook(EVENT_OBJECT_DESTROY)?,
+    ];
+    Some((window, hooks))
 }
 
 unsafe extern "system" fn on_win_event(
@@ -189,7 +200,7 @@ unsafe extern "system" fn on_win_event(
         EVENT_OBJECT_UNCLOAKED => {
             let wanted = with_app(|app| app.window_event(WindowEvent::Uncloaked, window));
             if wanted == Some(true) {
-                set_watch(location_hook(window));
+                set_watch(watch_hooks(window));
             }
         }
         EVENT_OBJECT_CLOAKED => {
@@ -199,7 +210,12 @@ unsafe extern "system" fn on_win_event(
             }
             with_app(|app| app.window_event(WindowEvent::Cloaked, window));
         }
-        // The thread's other windows also report moves; skip them.
+        // A window destroyed while uncloaked never reports `CLOAKED`.
+        EVENT_OBJECT_DESTROY if watched_window() == Some(window) => {
+            set_watch(None);
+            with_app(|app| app.window_event(WindowEvent::Cloaked, window));
+        }
+        // The thread's other windows also report these events; skip them.
         EVENT_OBJECT_LOCATIONCHANGE if watched_window() == Some(window) => {
             with_app(|app| app.window_event(WindowEvent::Moved, window));
         }

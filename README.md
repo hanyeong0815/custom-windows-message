@@ -2,13 +2,30 @@
 
 Windows 알림(토스트, 카카오톡·LINE 팝업)의 **표시 위치**와 **표시 시간**을 바꾸는 초경량 상주 도구입니다.
 
-> 상태: **Phase 0 (PoC)** — 아직 동작하는 기능은 없습니다. 프로젝트명은 임시입니다(D-04).
+> 상태: **Phase 1 (코어 MVP)** — Windows 11에서 토스트 알림 위치를 바꿀 수 있습니다. 아직 서명된 배포판은 없습니다. 프로젝트명은 임시입니다(D-04).
 
 ## 왜 만드나
 
 - Windows 10 이후로는 OS 설정으로 토스트 위치를 바꿀 수 없습니다. 표시 시간도 최대 5분까지만 늘릴 수 있습니다.
 - 기존 도구는 고빈도 폴링을 하거나 explorer.exe에 코드를 주입합니다. 그래서 저리소스 환경이나 보안이 엄격한 회사 PC에는 맞지 않습니다.
 
+## 사용법
+
+`cargo build --release` 후 `target\release\custom-windows-message.exe`를 실행하면 트레이에 상주합니다.
+
+- 트레이 메뉴: 일시정지/재개, 설정 열기, 테스트 알림, Windows 시작 시 실행(기본 꺼짐), 종료
+- 설정 파일: `%APPDATA%\custom-windows-message\config.ini`. exe 옆에 `config.ini`가 있으면 그 파일을 씁니다(포터블).
+  저장하면 재시작 없이 반영됩니다. 포터블로 쓸 때는 파일 변화가 적은 전용 폴더에 두세요.
+
+```ini
+enabled = true
+anchor = top-center      # top-left ... bottom-right (9곳)
+offset_x = 0             # 물리 픽셀, + 는 오른쪽
+offset_y = 24            # 물리 픽셀, + 는 아래
+monitor = primary        # primary | cursor | foreground | 1..64 (DISPLAYn)
+```
+
+하지 않는 것: 알림 내용 읽기, 다른 프로세스에 코드 주입, 네트워크 통신, 관리자 권한 요구, 시스템 설정 변경.
 ## 설계 원칙
 
 1. **비침투**: 다른 프로세스에 코드를 주입하지 않습니다. 관리자 권한과 네트워크 통신 없이 동작하며, 시스템 설정을 바꾸지 않습니다.
