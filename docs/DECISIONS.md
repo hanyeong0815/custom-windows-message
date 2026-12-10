@@ -12,3 +12,5 @@
 | 2026-12-11 | 토스트 판정: 클래스 + exe + 창 높이 < 작업 영역 높이 (임시, CHECKLIST C-05) | 알림 센터와 클래스·프로세스·스타일이 같음 |
 | 2026-12-11 | 전역 훅은 CLOAKED/UNCLOAKED만, LOCATIONCHANGE는 토스트 표시 중 그 pid/tid에만 | 전역 위치 이벤트는 커서 이동마다 깨어남 (NFR-P1) |
 | 2026-12-11 | NFR 목표 유지: Private Bytes 5MB 이하, exe 1MB 이하, 유휴 깨어남 0회 | 베이스라인 1.46MiB / 0.24MB / 이벤트 없는 구간 0회 |
+| 2026-12-11 | D-03 설정 형식: INI 스타일 `key = value`, 직접 파싱 (임시, CHECKLIST C-08) | 새 crate 승인 없이 가능, 크기 증가 최소 |
+| 2026-12-11 | 링커 옵션 `/DEPENDENTLOADFLAG:0x800` 추가 | 포터블 실행 시 exe 폴더에 심은 DLL(dwmapi 등) 로드 차단 |

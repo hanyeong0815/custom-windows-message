@@ -2,4 +2,217 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
-fn main() {}
+mod session;
+mod settings;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use config::MonitorMode;
+use platform::{
+    App, Flow, MenuItem, Point, ToastLocator, Tray, WindowEvent, WindowId, WindowInfo, autostart,
+};
+
+use crate::session::{Session, find_monitor, target};
+use crate::settings::Settings;
+
+/// Window title of balloons, tray tooltip and name of the Run value.
+const APP_NAME: &str = "custom-windows-message";
+
+const PAUSE: u32 = 1;
+const OPEN_SETTINGS: u32 = 2;
+const TEST: u32 = 3;
+const AUTOSTART: u32 = 4;
+const EXIT: u32 = 5;
+
+struct Resident {
+    exe: PathBuf,
+    settings: Settings,
+    /// `None` on an unsupported Windows build: nothing is ever moved.
+    // `Box<dyn ...>`: like a Java field of an interface type.
+    locator: Option<Box<dyn ToastLocator>>,
+    session: Option<Session<WindowId>>,
+    paused: bool,
+    /// Shown once the tray exists.
+    startup_warnings: Vec<String>,
+}
+
+impl Resident {
+    fn active(&self) -> bool {
+        !self.paused && self.settings.config.enabled
+    }
+
+    /// The window's current state, if we are active and it is a toast.
+    fn toast(&self, window: WindowId) -> Option<WindowInfo> {
+        if !self.active() {
+            return None;
+        }
+        let locator = self.locator.as_ref()?;
+        platform::query_window(window).filter(|info| locator.is_toast(info))
+    }
+
+    fn reposition(&mut self, info: &WindowInfo) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        // Read fresh every time, so monitor and resolution changes need no handling.
+        let Some(monitor) = find_monitor(&platform::monitors(), session.monitor) else {
+            return;
+        };
+        let current = Point {
+            x: info.rect.left,
+            y: info.rect.top,
+        };
+        let wanted = target(monitor.work_area, info.rect, &self.settings.config);
+        if session.should_move(current, wanted, info.cloaked) {
+            platform::move_window(session.id, wanted);
+        }
+    }
+
+    fn open_settings(&self) -> std::io::Result<()> {
+        settings::create_default(&self.settings.path)?;
+        platform::open_in_notepad(&self.settings.path)
+    }
+
+    fn toggle_autostart(&self) -> std::io::Result<()> {
+        if autostart::is_enabled(APP_NAME, &self.exe) {
+            autostart::disable(APP_NAME)
+        } else {
+            autostart::enable(APP_NAME, &self.exe)
+        }
+    }
+}
+
+impl App for Resident {
+    fn window_event(&mut self, event: WindowEvent, window: WindowId) -> bool {
+        let ours = self.session.as_ref().is_some_and(|s| s.id == window);
+        match event {
+            WindowEvent::Uncloaked => {
+                let Some(info) = self.toast(window) else {
+                    if ours {
+                        self.session = None;
+                    }
+                    return false;
+                };
+                let monitor = match self.settings.config.monitor {
+                    MonitorMode::Primary => None,
+                    MonitorMode::Cursor => platform::cursor_monitor().map(|m| m.number),
+                    MonitorMode::Foreground => platform::foreground_monitor().map(|m| m.number),
+                    MonitorMode::Number(number) => Some(number),
+                };
+                self.session = Some(Session::new(window, monitor));
+                self.reposition(&info);
+                return true;
+            }
+            WindowEvent::Moved if ours => {
+                if let Some(info) = self.toast(window) {
+                    self.reposition(&info);
+                }
+            }
+            WindowEvent::Cloaked if ours => self.session = None,
+            _ => {}
+        }
+        false
+    }
+
+    fn menu(&mut self) -> Vec<MenuItem> {
+        let item = |id, label, checked| MenuItem { id, label, checked };
+        vec![
+            item(PAUSE, if self.paused { "Resume" } else { "Pause" }, false),
+            item(OPEN_SETTINGS, "Open settings", false),
+            item(TEST, "Send test notification", false),
+            item(
+                AUTOSTART,
+                "Start with Windows",
+                autostart::is_enabled(APP_NAME, &self.exe),
+            ),
+            item(EXIT, "Exit", false),
+        ]
+    }
+
+    fn command(&mut self, id: u32, tray: &Tray) -> Flow {
+        let result = match id {
+            PAUSE => {
+                self.paused = !self.paused;
+                Ok(())
+            }
+            OPEN_SETTINGS => self.open_settings(),
+            TEST => {
+                tray.notify(APP_NAME, "This is a test notification.");
+                Ok(())
+            }
+            AUTOSTART => self.toggle_autostart(),
+            EXIT => return Flow::Quit,
+            _ => Ok(()),
+        };
+        // `Result` is Rust's checked exception as a return value.
+        if let Err(error) = result {
+            tray.notify(APP_NAME, &error.to_string());
+        }
+        Flow::Continue
+    }
+
+    fn files_changed(&mut self, tray: &Tray) {
+        if let Some(error) = self.settings.reload() {
+            tray.notify(
+                APP_NAME,
+                &format!("Settings not applied, keeping the previous ones: {error}"),
+            );
+        }
+    }
+
+    fn started(&mut self, tray: &Tray, watching: bool) {
+        if !watching {
+            self.startup_warnings
+                .push("Cannot watch the settings folder: restart to apply changes.".to_string());
+        }
+        if !self.startup_warnings.is_empty() {
+            tray.notify(APP_NAME, &self.startup_warnings.join("\n"));
+            self.startup_warnings.clear();
+        }
+        // Saves made between the first read in `main` and the watch being armed.
+        self.files_changed(tray);
+    }
+}
+
+fn main() -> ExitCode {
+    // Held until the end of `main`; `_` alone would release it immediately.
+    let Some(_instance) = platform::single_instance(&format!("{APP_NAME}.instance")) else {
+        return ExitCode::SUCCESS;
+    };
+    // No console and no log file: if startup fails there is only the exit code.
+    let Ok(exe) = std::env::current_exe() else {
+        return ExitCode::FAILURE;
+    };
+
+    let locator = platform::os_build().and_then(platform::toast_locator_for);
+    let mut startup_warnings = Vec::new();
+    if locator.is_none() {
+        startup_warnings
+            .push("This Windows version is not supported: toasts are not moved.".to_string());
+    }
+
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let path = settings::path_for(&exe, appdata);
+    if let Err(error) = settings::create_default(&path) {
+        startup_warnings.push(format!("Cannot create the settings file: {error}"));
+    }
+    let watch_dir = path.parent().map(PathBuf::from).unwrap_or_default();
+    let mut settings = Settings::new(path);
+    if let Some(error) = settings.reload() {
+        startup_warnings.push(format!("Settings error, using defaults: {error}"));
+    }
+
+    let app = Resident {
+        exe,
+        settings,
+        locator,
+        session: None,
+        paused: false,
+        startup_warnings,
+    };
+    match platform::run(Box::new(app), APP_NAME, &watch_dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
