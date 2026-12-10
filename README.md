@@ -2,7 +2,7 @@
 
 Windows 알림(토스트, 카카오톡·LINE 팝업)의 **표시 위치**와 **표시 시간**을 바꾸는 초경량 상주 도구입니다.
 
-> 상태: **Phase 1 (코어 MVP)** — Windows 11에서 토스트 알림 위치를 바꿀 수 있습니다. 아직 서명된 배포판은 없습니다. 프로젝트명은 임시입니다(D-04).
+> 상태: **Phase 2 (설정 앱)** — Windows 11에서 토스트 알림 위치를 바꿀 수 있습니다. 아직 서명된 배포판은 없습니다. 프로젝트명은 임시입니다(D-04).
 
 ## 왜 만드나
 
@@ -14,6 +14,7 @@ Windows 알림(토스트, 카카오톡·LINE 팝업)의 **표시 위치**와 **�
 `cargo build --release` 후 `target\release\custom-windows-message.exe`를 실행하면 트레이에 상주합니다.
 
 - 트레이 메뉴: 일시정지/재개, 설정 열기, 테스트 알림, Windows 시작 시 실행(기본 꺼짐), 종료
+- 설정 앱: `custom-windows-message-settings.exe`를 상주 exe 옆에 두면 "설정 열기"가 이 앱을 띄웁니다(미리보기, 테스트 알림). 없으면 메모장으로 설정 파일을 엽니다.
 - 설정 파일: `%APPDATA%\custom-windows-message\config.ini`. exe 옆에 `config.ini`가 있으면 그 파일을 씁니다(포터블).
   저장하면 재시작 없이 반영됩니다. 포터블로 쓸 때는 파일 변화가 적은 전용 폴더에 두세요.
 
@@ -52,7 +53,8 @@ crates/
 ├─ placement/  좌표 계산 (순수 로직, unsafe 금지)
 ├─ config/     설정 모델·파싱 (unsafe 금지)
 ├─ platform/   Win32 래퍼 (unsafe는 여기에만)
-└─ core/       상주 exe (패키지명 custom-windows-message)
+├─ core/       상주 exe (패키지명 custom-windows-message)
+└─ settings/   설정 앱 (필요할 때만 실행, unsafe 금지)
 ```
 
 ## 빌드
