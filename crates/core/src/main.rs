@@ -2,22 +2,25 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+mod geometry;
 mod session;
 mod settings;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use config::MonitorMode;
 use platform::{
     App, Flow, MenuItem, Point, ToastLocator, Tray, WindowEvent, WindowId, WindowInfo, autostart,
 };
 
-use crate::session::{Session, find_monitor, target};
+use crate::geometry::{find_monitor, monitor_number, target};
+use crate::session::Session;
 use crate::settings::Settings;
 
 /// Window title of balloons, tray tooltip and name of the Run value.
 const APP_NAME: &str = "custom-windows-message";
+/// Looked for next to this exe only.
+const SETTINGS_EXE: &str = "custom-windows-message-settings.exe";
 
 const PAUSE: u32 = 1;
 const OPEN_SETTINGS: u32 = 2;
@@ -70,6 +73,12 @@ impl Resident {
     }
 
     fn open_settings(&self) -> std::io::Result<()> {
+        // A full path next to our own exe: the search path is never used.
+        let app = self.exe.with_file_name(SETTINGS_EXE);
+        if app.is_file() {
+            std::process::Command::new(app).spawn()?;
+            return Ok(());
+        }
         settings::create_default(&self.settings.path)?;
         platform::open_in_notepad(&self.settings.path)
     }
@@ -94,12 +103,7 @@ impl App for Resident {
                     }
                     return false;
                 };
-                let monitor = match self.settings.config.monitor {
-                    MonitorMode::Primary => None,
-                    MonitorMode::Cursor => platform::cursor_monitor().map(|m| m.number),
-                    MonitorMode::Foreground => platform::foreground_monitor().map(|m| m.number),
-                    MonitorMode::Number(number) => Some(number),
-                };
+                let monitor = monitor_number(self.settings.config.monitor);
                 self.session = Some(Session::new(window, monitor));
                 self.reposition(&info);
                 return true;
@@ -193,7 +197,8 @@ fn main() -> ExitCode {
     }
 
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    let path = settings::path_for(&exe, appdata);
+    let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let path = config::locate(&exe_dir, appdata.as_deref());
     if let Err(error) = settings::create_default(&path) {
         startup_warnings.push(format!("Cannot create the settings file: {error}"));
     }

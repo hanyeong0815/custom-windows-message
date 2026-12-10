@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// Which of the nine positions of the work area the toast sticks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,34 @@ pub enum Anchor {
     BottomCenter,
     BottomRight,
 }
+
+impl Anchor {
+    /// Row-major order, so `ALL[anchor as usize] == anchor`.
+    pub const ALL: [Anchor; 9] = [
+        Anchor::TopLeft,
+        Anchor::TopCenter,
+        Anchor::TopRight,
+        Anchor::MiddleLeft,
+        Anchor::MiddleCenter,
+        Anchor::MiddleRight,
+        Anchor::BottomLeft,
+        Anchor::BottomCenter,
+        Anchor::BottomRight,
+    ];
+}
+
+/// The spelling of `Anchor::ALL` in the file.
+const ANCHOR_NAMES: [&str; 9] = [
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "middle-center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+];
 
 /// Which monitor the toast goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +88,58 @@ offset_x = 0               # -10000..=10000, physical pixels, + is right
 offset_y = 24              # -10000..=10000, physical pixels, + is down
 monitor = primary          # primary | cursor | foreground | 1..=64 (DISPLAYn)
 ";
+
+/// The settings file for `config`, with the comments of `DEFAULT_FILE`.
+pub fn to_ini(config: &Config) -> String {
+    let monitor = match config.monitor {
+        MonitorMode::Primary => "primary".to_string(),
+        MonitorMode::Cursor => "cursor".to_string(),
+        MonitorMode::Foreground => "foreground".to_string(),
+        MonitorMode::Number(number) => number.to_string(),
+    };
+    let line = |key: &str, value: &str, help: &str| {
+        format!("{:<27}# {help}\n", format!("{key} = {value}"))
+    };
+    [
+        format!(
+            "# custom-windows-message settings\nenabled = {}\n",
+            config.enabled
+        ),
+        line(
+            "anchor",
+            ANCHOR_NAMES[config.anchor as usize],
+            "top-left ... bottom-right (top|middle|bottom + -left|-center|-right)",
+        ),
+        line(
+            "offset_x",
+            &config.offset_x.to_string(),
+            "-10000..=10000, physical pixels, + is right",
+        ),
+        line(
+            "offset_y",
+            &config.offset_y.to_string(),
+            "-10000..=10000, physical pixels, + is down",
+        ),
+        line(
+            "monitor",
+            &monitor,
+            "primary | cursor | foreground | 1..=64 (DISPLAYn)",
+        ),
+    ]
+    .concat()
+}
+
+/// `config.ini` in `exe_dir` if there is one (portable mode), else under `appdata`.
+pub fn locate(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
+    const FILE_NAME: &str = "config.ini";
+    let portable = exe_dir.join(FILE_NAME);
+    match appdata {
+        Some(dir) if dir.is_absolute() && !portable.exists() => {
+            dir.join("custom-windows-message").join(FILE_NAME)
+        }
+        _ => portable,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseErrorKind {
@@ -130,23 +211,13 @@ fn parse_line(config: &mut Config, line: &str) -> Result<(), ParseErrorKind> {
 }
 
 fn parse_anchor(value: &str) -> Result<Anchor, ParseErrorKind> {
-    use Anchor::*;
-    Ok(match value {
-        "top-left" => TopLeft,
-        "top-center" => TopCenter,
-        "top-right" => TopRight,
-        "middle-left" => MiddleLeft,
-        "middle-center" => MiddleCenter,
-        "middle-right" => MiddleRight,
-        "bottom-left" => BottomLeft,
-        "bottom-center" => BottomCenter,
-        "bottom-right" => BottomRight,
-        _ => {
-            return Err(ParseErrorKind::InvalidValue(
-                "top|middle|bottom followed by -left|-center|-right",
-            ));
-        }
-    })
+    ANCHOR_NAMES
+        .iter()
+        .position(|&name| name == value)
+        .map(|index| Anchor::ALL[index])
+        .ok_or(ParseErrorKind::InvalidValue(
+            "top|middle|bottom followed by -left|-center|-right",
+        ))
 }
 
 fn parse_offset(value: &str) -> Result<i32, ParseErrorKind> {
@@ -180,6 +251,44 @@ mod tests {
     #[test]
     fn default_file_parses_to_default() {
         assert_eq!(parse(DEFAULT_FILE), Ok(Config::default()));
+    }
+
+    #[test]
+    fn to_ini_round_trips() {
+        assert_eq!(to_ini(&Config::default()), DEFAULT_FILE);
+        let monitors = [
+            MonitorMode::Primary,
+            MonitorMode::Cursor,
+            MonitorMode::Foreground,
+            MonitorMode::Number(64),
+        ];
+        for (index, anchor) in Anchor::ALL.into_iter().enumerate() {
+            let config = Config {
+                enabled: index % 2 == 0,
+                anchor,
+                offset_x: -10_000,
+                offset_y: 10_000,
+                monitor: monitors[index % monitors.len()],
+            };
+            assert_eq!(anchor as usize, index);
+            assert_eq!(parse(&to_ini(&config)), Ok(config));
+        }
+    }
+
+    #[test]
+    fn portable_file_wins_over_appdata() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cwm-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let appdata = dir.join("roaming");
+        let roaming = appdata.join("custom-windows-message").join("config.ini");
+        let portable = dir.join("config.ini");
+        assert_eq!(locate(&dir, Some(&appdata)), roaming);
+        assert_eq!(locate(&dir, None), portable);
+        assert_eq!(locate(&dir, Some(Path::new(""))), portable);
+
+        std::fs::write(&portable, "")?;
+        assert_eq!(locate(&dir, Some(&appdata)), portable);
+        std::fs::remove_dir_all(&dir)
     }
 
     #[test]

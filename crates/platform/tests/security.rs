@@ -58,6 +58,7 @@ fn unsafe_is_confined_to_platform_and_documented() {
         "placement/src/lib.rs",
         "config/src/lib.rs",
         "core/src/main.rs",
+        "settings/src/main.rs",
     ] {
         let found = files
             .iter()
@@ -130,7 +131,7 @@ fn no_forbidden_api_names() {
 #[test]
 fn writes_hooks_and_process_handles_stay_in_their_reviewed_files() {
     let files = product_sources();
-    let allowed: [(&str, &str); 11] = [
+    let allowed: [(&str, &str); 14] = [
         ("RegSetKeyValue", "platform/src/autostart.rs"),
         ("RegDeleteKeyValue", "platform/src/autostart.rs"),
         ("RegSetValue", ""),
@@ -138,8 +139,13 @@ fn writes_hooks_and_process_handles_stay_in_their_reviewed_files() {
         ("SystemParametersInfo", ""),
         ("OpenOptions", "core/src/settings.rs"),
         ("write_all", "core/src/settings.rs"),
+        // The settings app saving its own file: temporary file, then rename.
         ("fs::write", ""),
-        ("File::create", ""),
+        ("fs::rename", "settings/src/main.rs"),
+        ("fs::remove", ""),
+        // Reading control text: only the controls of our own settings window.
+        ("GetDlgItemText", "platform/src/form.rs"),
+        ("File::create", "settings/src/main.rs"),
         ("SetWinEventHook(", "platform/src/win_event.rs"),
         ("OpenProcess(", "platform/src/window.rs"),
     ];
@@ -179,6 +185,7 @@ fn only_approved_crates_are_locked() {
         [
             "config",
             "custom-windows-message",
+            "custom-windows-message-settings",
             "placement",
             "platform",
             "windows-link",
@@ -197,4 +204,7 @@ fn manifest_requests_no_elevation() {
     let build = fs::read_to_string(root().join("crates/core/build.rs")).expect("build.rs");
     assert!(build.contains("/MANIFEST:EMBED"));
     assert!(build.contains("/DEPENDENTLOADFLAG:0x800"));
+    // The settings exe is built with the same script: same manifest and flags.
+    let settings = fs::read_to_string(root().join("crates/settings/Cargo.toml")).expect("toml");
+    assert!(settings.contains(r#"build = "../core/build.rs""#));
 }

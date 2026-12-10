@@ -7,6 +7,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, MONITORINFOF_PRIMARY,
 };
@@ -21,6 +22,8 @@ pub struct Monitor {
     /// The `n` of `\\.\DISPLAYn`, 0 if the device name has another form.
     pub number: u32,
     pub primary: bool,
+    /// Effective DPI; 96 is 100 % scaling.
+    pub dpi: u32,
 }
 
 pub fn monitors() -> Vec<Monitor> {
@@ -68,7 +71,15 @@ pub(crate) fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
         work_area: to_rect(info.monitorInfo.rcWork),
         number: display_number(&info.szDevice),
         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+        dpi: effective_dpi(handle),
     })
+}
+
+fn effective_dpi(handle: HMONITOR) -> u32 {
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: both are valid out pointers.
+    let hr = unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    if hr >= 0 && x != 0 { x } else { 96 }
 }
 
 unsafe extern "system" fn collect(
