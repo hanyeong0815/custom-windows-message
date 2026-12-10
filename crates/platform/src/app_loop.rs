@@ -76,7 +76,7 @@ thread_local! {
 /// Runs the app on the current thread until `Flow::Quit`, `WM_CLOSE` or logoff.
 /// A folder that cannot be watched only disables `files_changed`.
 pub fn run(app: Box<dyn App>, tooltip: &str, watch_dir: &Path) -> io::Result<()> {
-    let window = HiddenWindow::new()?;
+    let window = hidden_window()?;
     let _cloak_hook = Hook::new(
         EVENT_OBJECT_CLOAKED,
         EVENT_OBJECT_UNCLOAKED,
@@ -236,7 +236,7 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        // Not forwarded: `HiddenWindow::drop` destroys the window after the loop ends.
+        // Not forwarded: `OwnedWindow::drop` destroys the window after the loop ends.
         WM_CLOSE => {
             // SAFETY: no preconditions.
             unsafe { PostQuitMessage(0) };
@@ -277,49 +277,48 @@ fn open_menu() {
     }
 }
 
+/// A window of this thread, destroyed on drop.
+pub(crate) struct OwnedWindow(pub(crate) HWND);
+
 /// Never shown. A top-level window rather than a message-only one, because the
 /// latter does not receive the `TaskbarCreated` broadcast.
-struct HiddenWindow(HWND);
-
-impl HiddenWindow {
-    fn new() -> io::Result<HiddenWindow> {
-        let class = wide("custom-windows-message.hidden");
-        // SAFETY: a null name returns the handle of the running exe.
-        let instance = unsafe { GetModuleHandleW(null()) };
-        let definition = WNDCLASSW {
-            lpfnWndProc: Some(window_proc),
-            hInstance: instance,
-            lpszClassName: class.as_ptr(),
-            ..Default::default()
-        };
-        // A failure (including "already registered") shows up in CreateWindowExW.
-        // SAFETY: `definition` and the class name it points to are valid for the call.
-        unsafe { RegisterClassW(&definition) };
-        // SAFETY: the class name is NUL-terminated; the other pointers may be null.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            )
-        };
-        if hwnd.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(HiddenWindow(hwnd))
+fn hidden_window() -> io::Result<OwnedWindow> {
+    let class = wide("custom-windows-message.hidden");
+    // SAFETY: a null name returns the handle of the running exe.
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let definition = WNDCLASSW {
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        lpszClassName: class.as_ptr(),
+        ..Default::default()
+    };
+    // A failure (including "already registered") shows up in CreateWindowExW.
+    // SAFETY: `definition` and the class name it points to are valid for the call.
+    unsafe { RegisterClassW(&definition) };
+    // SAFETY: the class name is NUL-terminated; the other pointers may be null.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(io::Error::last_os_error());
     }
+    Ok(OwnedWindow(hwnd))
 }
 
-impl Drop for HiddenWindow {
+impl Drop for OwnedWindow {
     fn drop(&mut self) {
         // SAFETY: created by this thread and destroyed only here.
         unsafe { DestroyWindow(self.0) };

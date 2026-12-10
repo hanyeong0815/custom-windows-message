@@ -1,4 +1,5 @@
-//! Where the settings file is, and how changes to it are taken over.
+//! Reading the settings file and taking over changes to it.
+//! Also compiled into the settings app (`crates/settings`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -6,19 +7,7 @@ use std::path::{Path, PathBuf};
 
 use config::Config;
 
-const FILE_NAME: &str = "config.ini";
 const MAX_BYTES: u64 = 64 * 1024;
-
-/// `config.ini` next to the exe if there is one (portable mode), else under `appdata`.
-pub fn path_for(exe: &Path, appdata: Option<PathBuf>) -> PathBuf {
-    let portable = exe.with_file_name(FILE_NAME);
-    match appdata {
-        Some(dir) if dir.is_absolute() && !portable.exists() => {
-            dir.join(crate::APP_NAME).join(FILE_NAME)
-        }
-        _ => portable,
-    }
-}
 
 /// Writes the commented default file unless a file is already there.
 pub fn create_default(path: &Path) -> io::Result<()> {
@@ -117,24 +106,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn portable_file_wins_over_appdata() -> io::Result<()> {
-        let dir = TempDir::new("path")?;
-        let exe = dir.0.join("app.exe");
-        let appdata = dir.0.join("roaming");
-        let roaming = appdata.join("custom-windows-message").join("config.ini");
-        assert_eq!(path_for(&exe, Some(appdata.clone())), roaming);
-        assert_eq!(path_for(&exe, None), dir.0.join("config.ini"));
-        assert_eq!(
-            path_for(&exe, Some(PathBuf::new())),
-            dir.0.join("config.ini")
-        );
-
-        create_default(&dir.0.join("config.ini"))?;
-        assert_eq!(path_for(&exe, Some(appdata)), dir.0.join("config.ini"));
-        Ok(())
     }
 
     #[test]

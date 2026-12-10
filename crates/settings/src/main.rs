@@ -1,0 +1,239 @@
+//! Settings app (FR-11): converts between the window's values and `Config`.
+//! The window itself is `platform::form`.
+#![forbid(unsafe_code)]
+#![windows_subsystem = "windows"]
+
+// Shared with the resident exe by compiling the same files, so there is one copy.
+#[path = "../../core/src/geometry.rs"]
+mod geometry;
+#[path = "../../core/src/settings.rs"]
+#[allow(dead_code)] // `create_default` is only used by the resident exe.
+mod store;
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use config::{Anchor, Config, MonitorMode};
+use platform::{FormAction, FormReply, FormValues, Monitor, Rect, TOAST_SIZE_96DPI};
+
+use crate::geometry::{find_monitor, monitor_number, target};
+
+const TITLE: &str = "custom-windows-message settings";
+
+/// The entries of the monitor list. `current` stays selectable even if that monitor
+/// is not connected now, so that saving does not silently change it.
+fn monitor_choices(monitors: &[Monitor], current: MonitorMode) -> (Vec<String>, Vec<MonitorMode>) {
+    let mut choices = vec![
+        ("Primary".to_string(), MonitorMode::Primary),
+        ("Mouse cursor".to_string(), MonitorMode::Cursor),
+        ("Foreground window".to_string(), MonitorMode::Foreground),
+    ];
+    let mut numbers: Vec<u32> = monitors.iter().map(|m| m.number).collect();
+    numbers.retain(|n| (1..=64).contains(n));
+    numbers.sort_unstable();
+    for number in numbers {
+        choices.push((format!("Display {number}"), MonitorMode::Number(number)));
+    }
+    if let MonitorMode::Number(number) = current
+        && !choices.iter().any(|(_, mode)| *mode == current)
+    {
+        choices.push((format!("Display {number} (not connected)"), current));
+    }
+    choices.into_iter().unzip()
+}
+
+fn to_values(config: &Config, modes: &[MonitorMode]) -> FormValues {
+    FormValues {
+        enabled: config.enabled,
+        anchor: config.anchor as usize,
+        offset_x: config.offset_x.to_string(),
+        offset_y: config.offset_y.to_string(),
+        monitor: modes.iter().position(|&m| m == config.monitor).unwrap_or(0),
+    }
+}
+
+fn to_config(values: &FormValues, modes: &[MonitorMode]) -> Result<Config, String> {
+    // Validated by the file parser, so the app and the file accept the same values.
+    let offset = |label: &str, text: &str| {
+        // A comment sign would make the parser silently ignore the rest.
+        (!text.contains(['#', ';', '\r', '\n']))
+            .then(|| config::parse(&format!("offset_x = {text}")).ok())
+            .flatten()
+            .map(|c| c.offset_x)
+            .ok_or_else(|| format!("{label}: enter a whole number from -10000 to 10000."))
+    };
+    Ok(Config {
+        enabled: values.enabled,
+        anchor: *Anchor::ALL.get(values.anchor).ok_or("Choose a position.")?,
+        offset_x: offset("Offset X", &values.offset_x)?,
+        offset_y: offset("Offset Y", &values.offset_y)?,
+        monitor: *modes.get(values.monitor).ok_or("Choose a monitor.")?,
+    })
+}
+
+/// Where a typical toast would appear on `monitor`.
+fn preview_rect(config: &Config, monitor: Monitor) -> Rect {
+    let scale = |length: i32| length * monitor.dpi as i32 / 96;
+    let size = Rect {
+        left: 0,
+        top: 0,
+        right: scale(TOAST_SIZE_96DPI.width),
+        bottom: scale(TOAST_SIZE_96DPI.height),
+    };
+    let at = target(monitor.work_area, size, config);
+    Rect {
+        left: at.x,
+        top: at.y,
+        right: at.x + size.right,
+        bottom: at.y + size.bottom,
+    }
+}
+
+/// Replaces the file in one step, so the resident app never reads half of it.
+fn save(path: &Path, config: &Config) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("ini.tmp");
+    let mut file = fs::File::create(&temporary)?;
+    write!(file, "{}", config::to_ini(config))?;
+    // On disk before the rename, so a power cut cannot leave an empty config.ini.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)
+}
+
+fn respond(
+    action: FormAction,
+    values: &FormValues,
+    modes: &[MonitorMode],
+    path: &Path,
+) -> FormReply {
+    if action == FormAction::TestNotification {
+        return FormReply::Notify {
+            title: TITLE.to_string(),
+            text: "This is a test notification.".to_string(),
+        };
+    }
+    let config = match to_config(values, modes) {
+        Ok(config) => config,
+        Err(message) => return FormReply::Status(message),
+    };
+    if action == FormAction::Preview {
+        let number = monitor_number(config.monitor);
+        return match find_monitor(&platform::monitors(), number) {
+            Some(monitor) => FormReply::Preview(preview_rect(&config, monitor)),
+            None => FormReply::Status("No monitor found.".to_string()),
+        };
+    }
+    FormReply::Status(match save(path, &config) {
+        Ok(()) => "Saved.".to_string(),
+        Err(error) => format!("Not saved: {error}"),
+    })
+}
+
+fn main() -> ExitCode {
+    // Two windows could save over each other.
+    let Some(_instance) = platform::single_instance("custom-windows-message-settings.instance")
+    else {
+        return ExitCode::SUCCESS;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return ExitCode::FAILURE;
+    };
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let mut file = store::Settings::new(config::locate(&exe_dir, appdata.as_deref()));
+    // On an error `file.config` stays the default.
+    let status = file.reload().map_or_else(String::new, |error| {
+        format!("Settings file error, showing defaults (Save overwrites it): {error}")
+    });
+
+    let (labels, modes) = monitor_choices(&platform::monitors(), file.config.monitor);
+    let initial = to_values(&file.config, &modes);
+    let path = file.path;
+    // `move`: the closure takes ownership of `modes` and `path`. A Java lambda only
+    // captures references; here nothing else can use the two afterwards.
+    let handler = move |action, values: &FormValues| respond(action, values, &modes, &path);
+    match platform::run_form(TITLE, &labels, initial, &status, handler) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(number: u32, dpi: u32) -> Monitor {
+        Monitor {
+            work_area: Rect {
+                left: -1000,
+                top: 0,
+                right: 0,
+                bottom: 800,
+            },
+            number,
+            primary: number == 1,
+            dpi,
+        }
+    }
+
+    #[test]
+    fn values_round_trip_and_bad_input_is_rejected() {
+        let config = Config {
+            enabled: false,
+            anchor: Anchor::MiddleRight,
+            offset_x: -5,
+            offset_y: 7,
+            monitor: MonitorMode::Number(3),
+        };
+        let (labels, modes) = monitor_choices(&[monitor(1, 96)], config.monitor);
+        assert_eq!(
+            labels.last().map(String::as_str),
+            Some("Display 3 (not connected)")
+        );
+        let mut values = to_values(&config, &modes);
+        assert_eq!(to_config(&values, &modes), Ok(config));
+
+        for bad in ["", "abc", "10001", "5 # x", "5;"] {
+            values.offset_y = bad.to_string();
+            let error = to_config(&values, &modes).err().unwrap_or_default();
+            assert!(error.starts_with("Offset Y"), "{bad:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn preview_is_toast_sized_for_the_monitor_dpi() {
+        let config = Config {
+            anchor: Anchor::BottomRight,
+            offset_x: 0,
+            offset_y: 0,
+            ..Default::default()
+        };
+        let want = Rect {
+            left: -594,
+            top: 572,
+            right: 0,
+            bottom: 800,
+        };
+        assert_eq!(preview_rect(&config, monitor(1, 144)), want);
+    }
+
+    #[test]
+    fn save_replaces_the_file_and_leaves_no_temporary() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cwm-settings-{}", std::process::id()));
+        let path = dir.join("config.ini");
+        save(&path, &Config::default())?;
+        let config = Config {
+            offset_x: 9,
+            ..Default::default()
+        };
+        save(&path, &config)?;
+        assert_eq!(config::parse(&fs::read_to_string(&path)?), Ok(config));
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        fs::remove_dir_all(&dir)
+    }
+}

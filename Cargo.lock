@@ -16,6 +16,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-windows-message-settings"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "placement",
+ "platform",
+]
+
+[[package]]
 name = "placement"
 version = "0.1.0"
 
