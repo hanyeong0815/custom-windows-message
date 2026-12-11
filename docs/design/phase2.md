@@ -55,5 +55,5 @@ pub fn locate(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf;  // core와 �
 
 - 검증은 `config::parse`를 그대로 쓴다(화면 값으로 INI를 만들어 파싱). 오류는 status line에 표시.
 - `config.ini.tmp`에 쓰고 `rename`으로 교체 → 상주 앱이 반쯤 쓴 파일을 읽지 않는다.
-- 직접 단 주석은 저장 시 기본 주석으로 대체된다 (CHECKLIST C-17).
+- 기존 파일이 파싱되면 `config::update_ini`로 값만 바꾼다(주석·줄 순서 유지, 없는 key는 끝에 추가). 파일이 없거나 파싱에 실패하면 `to_ini` (CHECKLIST C-17).
 - 설정 앱 시작 시 파일에 오류가 있으면 기본값을 보여 주고 status line에 알린다. Save를 눌러야 덮어쓴다.

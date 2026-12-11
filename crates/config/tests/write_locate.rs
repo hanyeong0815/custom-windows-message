@@ -4,7 +4,9 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use config::{Anchor, Config, MonitorMode, locate, locate_for, mode_arg, parse, to_ini};
+use config::{
+    Anchor, Config, MonitorMode, locate, locate_for, mode_arg, parse, to_ini, update_ini,
+};
 
 #[test]
 fn every_valid_config_survives_a_round_trip() {
@@ -31,6 +33,65 @@ fn every_valid_config_survives_a_round_trip() {
                         assert_eq!(parse(&to_ini(&config)), Ok(config), "{config:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn update_keeps_everything_but_the_values() {
+    let config = Config {
+        enabled: false,
+        anchor: Anchor::BottomLeft,
+        offset_x: -7,
+        offset_y: 8,
+        monitor: MonitorMode::Number(2),
+    };
+    let old = "\u{feff}# mine\r\n\r\n  Monitor=cursor;why = this\r\nOFFSET_X\t=  100  # x\r\n\
+               offset_x = 3\r\n# offset_y = 5\r\nanchor = Top-Left";
+    let new = "\u{feff}# mine\r\n\r\n  Monitor=2;why = this\r\nOFFSET_X\t=  -7  # x\r\n\
+               offset_x = -7\r\n# offset_y = 5\r\nanchor = bottom-left\r\n\
+               enabled = false\r\noffset_y = 8\r\n";
+    assert_eq!(update_ini(old, &config), new);
+}
+
+#[test]
+fn updated_text_always_parses_to_the_given_config() {
+    let default_crlf = to_ini(&Config::default()).replace('\n', "\r\n");
+    let existing = [
+        "",
+        "\u{feff}",
+        "\n\n",
+        "# only a comment",
+        "offset_x=1#a\noffset_x=2;b\n",
+        "monitor = 64\r\nenabled = true\n",
+        "  ANCHOR  =  Middle-Center  \r",
+        "\u{3000}offset_y\u{3000}=\u{3000}5\u{3000}# wide spaces\n",
+        &default_crlf,
+        // These do not parse.
+        "oops\n",
+        "offset_x =\n",
+        "color = red\n",
+        "\u{feff}\u{feff}enabled = true",
+    ];
+    let configs = [
+        Config::default(),
+        Config {
+            enabled: false,
+            anchor: Anchor::BottomRight,
+            offset_x: -10_000,
+            offset_y: 10_000,
+            monitor: MonitorMode::Foreground,
+        },
+    ];
+    for old in existing {
+        for config in configs {
+            let new = update_ini(old, &config);
+            assert_eq!(parse(&new), Ok(config), "{old:?} -> {new:?}");
+            // Saving the same values again changes nothing.
+            assert_eq!(update_ini(&new, &config), new, "{old:?}");
+            if parse(old).is_err() {
+                assert_eq!(new, to_ini(&config), "{old:?}");
             }
         }
     }

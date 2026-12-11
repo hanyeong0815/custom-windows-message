@@ -92,12 +92,7 @@ monitor = primary          # primary | cursor | foreground | 1..=64 (DISPLAYn)
 
 /// The settings file for `config`, with the comments of `DEFAULT_FILE`.
 pub fn to_ini(config: &Config) -> String {
-    let monitor = match config.monitor {
-        MonitorMode::Primary => "primary".to_string(),
-        MonitorMode::Cursor => "cursor".to_string(),
-        MonitorMode::Foreground => "foreground".to_string(),
-        MonitorMode::Number(number) => number.to_string(),
-    };
+    let monitor = monitor_value(config.monitor);
     let line = |key: &str, value: &str, help: &str| {
         format!("{:<27}# {help}\n", format!("{key} = {value}"))
     };
@@ -128,6 +123,65 @@ pub fn to_ini(config: &Config) -> String {
         ),
     ]
     .concat()
+}
+
+fn monitor_value(monitor: MonitorMode) -> String {
+    match monitor {
+        MonitorMode::Primary => "primary".to_string(),
+        MonitorMode::Cursor => "cursor".to_string(),
+        MonitorMode::Foreground => "foreground".to_string(),
+        MonitorMode::Number(number) => number.to_string(),
+    }
+}
+
+/// `existing` with the values of `config`: only the value text of each key line
+/// changes (every one, if a key repeats) and missing keys are added at the end.
+/// Text that does not parse is replaced by `to_ini`.
+pub fn update_ini(existing: &str, config: &Config) -> String {
+    if parse(existing).is_err() {
+        return to_ini(config);
+    }
+    let values = [
+        ("enabled", config.enabled.to_string()),
+        ("anchor", ANCHOR_NAMES[config.anchor as usize].to_string()),
+        ("offset_x", config.offset_x.to_string()),
+        ("offset_y", config.offset_y.to_string()),
+        ("monitor", monitor_value(config.monitor)),
+    ];
+    let mut found = [false; 5];
+    let body = existing.strip_prefix('\u{feff}').unwrap_or(existing);
+    // The BOM, if there is one.
+    let mut out = existing[..existing.len() - body.len()].to_string();
+    // `split_inclusive` keeps each line's own "\n" or "\r\n".
+    for line in body.split_inclusive('\n') {
+        // The same cut and trims as `parse_line`.
+        let code = line.split(['#', ';']).next().unwrap_or_default();
+        let entry = code.split_once('=').and_then(|(key, value)| {
+            let key = key.trim();
+            let index = values
+                .iter()
+                .position(|(name, _)| key.eq_ignore_ascii_case(name))?;
+            Some((index, value))
+        });
+        match entry {
+            Some((index, value)) => {
+                found[index] = true;
+                let start = code.len() - value.trim_start().len();
+                out.push_str(&line[..start]);
+                out.push_str(&values[index].1);
+                out.push_str(&line[start + value.trim().len()..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    for ((key, value), _) in values.iter().zip(found).filter(|(_, found)| !found) {
+        if !body.is_empty() && !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out.push_str(&format!("{key} = {value}{eol}"));
+    }
+    out
 }
 
 const FILE_NAME: &str = "config.ini";
