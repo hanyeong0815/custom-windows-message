@@ -91,14 +91,32 @@ fn preview_rect(config: &Config, monitor: Monitor) -> Rect {
     }
 }
 
+/// The new file, keeping the comments of the one at `path`.
+fn contents(path: &Path, config: &Config) -> io::Result<String> {
+    let text = match store::read(path) {
+        Ok(Some(old)) => config::update_ini(&old, config),
+        Ok(None) => config::to_ini(config),
+        // Too large or not UTF-8: nothing the resident app could use.
+        Err(error) if error.kind() == io::ErrorKind::Other => config::to_ini(config),
+        // For example locked: overwriting now would lose the comments.
+        Err(error) => return Err(error),
+    };
+    // The resident app would refuse to read it.
+    if text.len() as u64 > store::MAX_BYTES {
+        return Err(io::Error::other("file would be larger than 64 KiB"));
+    }
+    Ok(text)
+}
+
 /// Replaces the file in one step, so the resident app never reads half of it.
 fn save(path: &Path, config: &Config) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    let text = contents(path, config)?;
     let temporary = path.with_extension("ini.tmp");
     let mut file = fs::File::create(&temporary)?;
-    write!(file, "{}", config::to_ini(config))?;
+    write!(file, "{text}")?;
     // On disk before the rename, so a power cut cannot leave an empty config.ini.
     file.sync_all()?;
     drop(file);
@@ -236,6 +254,52 @@ mod tests {
         };
         save(&path, &config)?;
         assert_eq!(config::parse(&fs::read_to_string(&path)?), Ok(config));
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+
+        fs::write(&path, "# mine\r\noffset_x = 1 ; why\r\n")?;
+        save(&path, &config)?;
+        let text = fs::read_to_string(&path)?;
+        assert!(
+            text.starts_with("# mine\r\noffset_x = 9 ; why\r\n"),
+            "{text:?}"
+        );
+
+        // Unusable files are replaced, as before.
+        for bad in [vec![0xff], vec![b'#'; 64 * 1024 + 1]] {
+            fs::write(&path, bad)?;
+            save(&path, &config)?;
+            assert_eq!(fs::read_to_string(&path)?, config::to_ini(&config));
+        }
+
+        // Adding the missing keys must not push the file over the read limit.
+        let full = "#".repeat(64 * 1024);
+        fs::write(&path, &full)?;
+        assert!(save(&path, &config).is_err());
+        assert_eq!(fs::read_to_string(&path)?, full);
+        fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn save_does_not_overwrite_a_file_it_cannot_read() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = std::env::temp_dir().join(format!("cwm-settings-locked-{}", std::process::id()));
+        let path = dir.join("config.ini");
+        let old = "# mine\r\noffset_x = 1\r\n";
+        fs::create_dir_all(&dir)?;
+        fs::write(&path, old)?;
+
+        // FILE_SHARE_DELETE only: others cannot read the file while this is open.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(4) // FILE_SHARE_DELETE only: others cannot read
+            .open(&path)?;
+        // Checked on `contents` itself, whatever `rename` does with the locked file.
+        assert!(contents(&path, &Config::default()).is_err());
+        assert!(save(&path, &Config::default()).is_err());
+        drop(lock);
+
+        assert_eq!(fs::read_to_string(&path)?, old);
         assert_eq!(fs::read_dir(&dir)?.count(), 1);
         fs::remove_dir_all(&dir)
     }
