@@ -145,7 +145,10 @@ fn main() -> ExitCode {
     };
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
     let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
-    let mut file = store::Settings::new(config::locate(&exe_dir, appdata.as_deref()));
+    // The resident app passes its mode, so both use the same file.
+    let mode = std::env::args_os().nth(1);
+    let path = config::locate_for(mode.as_deref(), &exe_dir, appdata.as_deref());
+    let mut file = store::Settings::new(path);
     // On an error `file.config` stays the default.
     let status = file.reload().map_or_else(String::new, |error| {
         format!("Settings file error, showing defaults (Save overwrites it): {error}")

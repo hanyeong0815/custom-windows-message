@@ -69,6 +69,7 @@ impl App for TestApp {
     fn files_changed(&mut self, _tray: &Tray) {
         (self.changed)();
     }
+    fn watch_lost(&mut self, _tray: &Tray) {}
     fn started(&mut self, tray: &Tray, _watching: bool) {
         (self.started)(tray);
     }
