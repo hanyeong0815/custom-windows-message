@@ -19,15 +19,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, CB_ADDSTRING,
     CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DispatchMessageW, ES_AUTOHSCROLL, GetDlgItem, GetDlgItemTextW, GetMessageW, HWND_TOPMOST,
-    IDC_ARROW, IDCANCEL, IDI_APPLICATION, IDOK, IsChild, IsDialogMessageW, LoadCursorW, LoadIconW,
-    MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_LBUTTONUP, WM_SETFONT, WNDCLASSW, WNDPROC, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    DispatchMessageW, ES_AUTOHSCROLL, FindWindowW, GetDlgItem, GetDlgItemTextW, GetMessageW,
+    HWND_TOPMOST, IDC_ARROW, IDCANCEL, IDI_APPLICATION, IDOK, IsChild, IsDialogMessageW, IsIconic,
+    LoadCursorW, LoadIconW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+    SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_LBUTTONUP,
+    WM_SETFONT, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::app_loop::OwnedWindow;
@@ -63,6 +63,9 @@ pub enum FormReply {
         text: String,
     },
 }
+
+/// Identifies the settings window to a second instance, in any display language.
+const FORM_CLASS: &str = "custom-windows-message.settings";
 
 /// A button click; `wparam` is the control id.
 const ACTION: u32 = WM_APP + 1;
@@ -173,7 +176,7 @@ pub fn run_form(
     status: &str,
     mut handler: impl FnMut(FormAction, &FormValues) -> FormReply + 'static,
 ) -> io::Result<()> {
-    let class = "custom-windows-message.settings";
+    let class = FORM_CLASS;
     register(class, Some(form_proc), COLOR_BTNFACE);
     // Destroying the form also destroys its controls.
     let form = OwnedWindow(create(class, title, FORM_STYLE, 0, null_mut(), 0)?);
@@ -266,6 +269,24 @@ pub fn run_form(
     FONT.set(None);
     FOCUS.set(null_mut());
     result
+}
+
+/// Brings the settings window of another instance to the front. Best effort: does
+/// nothing if there is no window yet, and Windows may refuse the foreground change.
+pub fn focus_form() {
+    let class = wide(FORM_CLASS);
+    // SAFETY: `class` is NUL-terminated; a null title matches any window.
+    let form = unsafe { FindWindowW(class.as_ptr(), null()) };
+    if form.is_null() {
+        return;
+    }
+    // SAFETY: plain query; a window that has closed meanwhile is just rejected.
+    if unsafe { IsIconic(form) } != 0 {
+        // SAFETY: only changes the show state; a stale handle is rejected.
+        unsafe { ShowWindow(form, SW_RESTORE) };
+    }
+    // SAFETY: a stale handle is rejected.
+    unsafe { SetForegroundWindow(form) };
 }
 
 /// A failure (including "already registered") shows up in `CreateWindowExW`.

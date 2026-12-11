@@ -156,6 +156,7 @@ fn main() -> ExitCode {
     // Two windows could save over each other.
     let Some(_instance) = platform::single_instance("custom-windows-message-settings.instance")
     else {
+        platform::focus_form();
         return ExitCode::SUCCESS;
     };
     let Ok(exe) = std::env::current_exe() else {
