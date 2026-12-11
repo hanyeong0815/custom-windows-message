@@ -17,7 +17,7 @@ mod window;
 
 pub use app_loop::{App, Flow, WindowEvent, run};
 pub use constants::TOAST_SIZE_96DPI;
-pub use form::{FormAction, FormReply, FormValues, run_form};
+pub use form::{FormAction, FormReply, FormValues, focus_form, run_form};
 pub use monitor::{Monitor, cursor_monitor, foreground_monitor, monitors};
 pub use os_version::os_build;
 pub use placement::{Point, Rect, Size};

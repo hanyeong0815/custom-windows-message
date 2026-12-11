@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use config::Config;
 
-const MAX_BYTES: u64 = 64 * 1024;
+pub const MAX_BYTES: u64 = 64 * 1024;
 
 /// Writes the commented default file unless a file is already there.
 pub fn create_default(path: &Path) -> io::Result<()> {
@@ -70,8 +70,9 @@ impl Settings {
     }
 }
 
-/// `Ok(None)` if there is no file.
-fn read(path: &Path) -> io::Result<Option<String>> {
+/// `Ok(None)` if there is no file. A file that is too large or not UTF-8 is an
+/// error of kind `Other`.
+pub fn read(path: &Path) -> io::Result<Option<String>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

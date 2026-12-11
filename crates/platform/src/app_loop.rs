@@ -60,6 +60,8 @@ pub trait App {
     fn command(&mut self, id: u32, tray: &Tray) -> Flow;
     /// Something in the watched folder changed. May fire more than once per save.
     fn files_changed(&mut self, tray: &Tray);
+    /// The folder watch broke while running: `files_changed` will not come again.
+    fn watch_lost(&mut self, tray: &Tray);
     /// Called once after the tray exists and the folder watch is set up.
     /// `watching` is false if the folder cannot be watched: `files_changed` never comes.
     fn started(&mut self, tray: &Tray, watching: bool);
@@ -123,11 +125,16 @@ fn message_loop(mut watch: Option<ChangeWatch>) -> io::Result<()> {
         }
         if count == 1 && woke == WAIT_OBJECT_0 {
             // Re-arm before reading, so a write during the reload is not missed.
-            if !watch.as_ref().is_some_and(ChangeWatch::rearm) {
+            let lost = !watch.as_ref().is_some_and(ChangeWatch::rearm);
+            if lost {
                 watch = None; // a handle that stays signaled would spin the loop
             }
             if let Some(tray) = current_tray() {
                 with_app(|app| app.files_changed(&tray));
+                // Reported once: without a watch this branch is not reached again.
+                if lost {
+                    with_app(|app| app.watch_lost(&tray));
+                }
             }
         }
         // Window messages and out-of-context WinEvents are delivered in here.

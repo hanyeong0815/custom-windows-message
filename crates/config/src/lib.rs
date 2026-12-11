@@ -1,6 +1,7 @@
 //! Settings model, parsing and validation. OS-independent.
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -91,12 +92,7 @@ monitor = primary          # primary | cursor | foreground | 1..=64 (DISPLAYn)
 
 /// The settings file for `config`, with the comments of `DEFAULT_FILE`.
 pub fn to_ini(config: &Config) -> String {
-    let monitor = match config.monitor {
-        MonitorMode::Primary => "primary".to_string(),
-        MonitorMode::Cursor => "cursor".to_string(),
-        MonitorMode::Foreground => "foreground".to_string(),
-        MonitorMode::Number(number) => number.to_string(),
-    };
+    let monitor = monitor_value(config.monitor);
     let line = |key: &str, value: &str, help: &str| {
         format!("{:<27}# {help}\n", format!("{key} = {value}"))
     };
@@ -129,15 +125,103 @@ pub fn to_ini(config: &Config) -> String {
     .concat()
 }
 
+fn monitor_value(monitor: MonitorMode) -> String {
+    match monitor {
+        MonitorMode::Primary => "primary".to_string(),
+        MonitorMode::Cursor => "cursor".to_string(),
+        MonitorMode::Foreground => "foreground".to_string(),
+        MonitorMode::Number(number) => number.to_string(),
+    }
+}
+
+/// `existing` with the values of `config`: only the value text of each key line
+/// changes (every one, if a key repeats) and missing keys are added at the end.
+/// Text that does not parse is replaced by `to_ini`.
+pub fn update_ini(existing: &str, config: &Config) -> String {
+    if parse(existing).is_err() {
+        return to_ini(config);
+    }
+    let values = [
+        ("enabled", config.enabled.to_string()),
+        ("anchor", ANCHOR_NAMES[config.anchor as usize].to_string()),
+        ("offset_x", config.offset_x.to_string()),
+        ("offset_y", config.offset_y.to_string()),
+        ("monitor", monitor_value(config.monitor)),
+    ];
+    let mut found = [false; 5];
+    let body = existing.strip_prefix('\u{feff}').unwrap_or(existing);
+    // The BOM, if there is one.
+    let mut out = existing[..existing.len() - body.len()].to_string();
+    // `split_inclusive` keeps each line's own "\n" or "\r\n".
+    for line in body.split_inclusive('\n') {
+        // The same cut and trims as `parse_line`.
+        let code = line.split(['#', ';']).next().unwrap_or_default();
+        let entry = code.split_once('=').and_then(|(key, value)| {
+            let key = key.trim();
+            let index = values
+                .iter()
+                .position(|(name, _)| key.eq_ignore_ascii_case(name))?;
+            Some((index, value))
+        });
+        match entry {
+            Some((index, value)) => {
+                found[index] = true;
+                let start = code.len() - value.trim_start().len();
+                out.push_str(&line[..start]);
+                out.push_str(&values[index].1);
+                out.push_str(&line[start + value.trim().len()..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    for ((key, value), _) in values.iter().zip(found).filter(|(_, found)| !found) {
+        if !body.is_empty() && !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out.push_str(&format!("{key} = {value}{eol}"));
+    }
+    out
+}
+
+const FILE_NAME: &str = "config.ini";
+const PORTABLE_ARG: &str = "--portable";
+const APPDATA_ARG: &str = "--appdata";
+
 /// `config.ini` in `exe_dir` if there is one (portable mode), else under `appdata`.
 pub fn locate(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
-    const FILE_NAME: &str = "config.ini";
     let portable = exe_dir.join(FILE_NAME);
+    if portable.exists() {
+        portable
+    } else {
+        roaming(exe_dir, appdata)
+    }
+}
+
+/// The `appdata` location; next to the exe if there is no usable `appdata`.
+fn roaming(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
     match appdata {
-        Some(dir) if dir.is_absolute() && !portable.exists() => {
-            dir.join("custom-windows-message").join(FILE_NAME)
-        }
-        _ => portable,
+        Some(dir) if dir.is_absolute() => dir.join("custom-windows-message").join(FILE_NAME),
+        _ => exe_dir.join(FILE_NAME),
+    }
+}
+
+/// The argument that tells the settings app which location `path` is.
+pub fn mode_arg(exe_dir: &Path, path: &Path) -> &'static str {
+    if path.parent() == Some(exe_dir) {
+        PORTABLE_ARG
+    } else {
+        APPDATA_ARG
+    }
+}
+
+/// Like `locate`, but a `mode_arg` value fixes the location whatever files exist now.
+/// Any other argument is ignored: a path is never taken from the command line.
+pub fn locate_for(arg: Option<&OsStr>, exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
+    match arg.and_then(OsStr::to_str) {
+        Some(PORTABLE_ARG) => exe_dir.join(FILE_NAME),
+        Some(APPDATA_ARG) => roaming(exe_dir, appdata),
+        _ => locate(exe_dir, appdata),
     }
 }
 
@@ -289,6 +373,24 @@ mod tests {
         std::fs::write(&portable, "")?;
         assert_eq!(locate(&dir, Some(&appdata)), portable);
         std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn mode_arg_keeps_the_location_the_resident_app_chose() {
+        // Neither directory exists, so `locate` alone would answer `roaming`.
+        let exe_dir = std::env::temp_dir().join("cwm-no-such-dir");
+        let appdata = exe_dir.join("roaming");
+        let roaming = appdata.join("custom-windows-message").join("config.ini");
+        let portable = exe_dir.join("config.ini");
+        for path in [&portable, &roaming] {
+            let arg = OsStr::new(mode_arg(&exe_dir, path));
+            assert_eq!(&locate_for(Some(arg), &exe_dir, Some(&appdata)), path);
+        }
+        let appdata_arg = Some(OsStr::new("--appdata"));
+        assert_eq!(locate_for(appdata_arg, &exe_dir, None), portable);
+        for other in [None, Some(OsStr::new("C:\\elsewhere.ini"))] {
+            assert_eq!(locate_for(other, &exe_dir, Some(&appdata)), roaming);
+        }
     }
 
     #[test]

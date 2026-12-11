@@ -6,7 +6,7 @@ mod geometry;
 mod session;
 mod settings;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use platform::{
@@ -72,7 +72,11 @@ impl Resident {
         // A full path next to our own exe: the search path is never used.
         let app = self.exe.with_file_name(SETTINGS_EXE);
         if app.is_file() {
-            std::process::Command::new(app).spawn()?;
+            // Our mode, not a path: the settings app must save the file we watch.
+            let exe_dir = self.exe.parent().unwrap_or(Path::new(""));
+            std::process::Command::new(app)
+                .arg(config::mode_arg(exe_dir, &self.settings.path))
+                .spawn()?;
             return Ok(());
         }
         settings::create_default(&self.settings.path)?;
@@ -159,6 +163,13 @@ impl App for Resident {
                 &format!("Settings not applied, keeping the previous ones: {error}"),
             );
         }
+    }
+
+    fn watch_lost(&mut self, tray: &Tray) {
+        tray.notify(
+            APP_NAME,
+            "Stopped watching the settings folder: restart to apply changes.",
+        );
     }
 
     fn started(&mut self, tray: &Tray, watching: bool) {

@@ -111,6 +111,9 @@ fn no_forbidden_api_names() {
         "TcpStream",
         "UdpSocket",
         "Win32::Networking",
+        // Loading by name would not show up in the import check (scripts/check-release.ps1).
+        "LoadLibrary",
+        "GetProcAddress",
         // NFR-S6 / NFR-C2: no way to read notification text or to log anything
         "GetWindowText",
         "WM_GETTEXT",
