@@ -29,9 +29,11 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, PostMessageW, SMTO_NORMAL, SPI_SETWORKAREA,
-    SendMessageTimeoutW, WM_CLOSE, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SMTO_NORMAL,
+    SPI_SETWORKAREA, SendMessageTimeoutW, WM_APP, WM_CANCELMODE, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 
 // ---- harness ---------------------------------------------------------------
@@ -513,6 +515,122 @@ fn repeated_run_does_not_leak_handles() {
         after.1 < before.1 + ROUNDS / 2,
         "USER objects grew: {before:?} -> {after:?}"
     );
+}
+
+// ---- tray menu (FR-07) ------------------------------------------------------
+
+struct MenuApp {
+    commands: Rc<RefCell<Vec<u32>>>,
+    started: mpsc::Sender<()>,
+}
+
+impl App for MenuApp {
+    fn window_event(&mut self, _event: WindowEvent, _window: WindowId) -> bool {
+        false
+    }
+    fn menu(&mut self) -> Vec<MenuItem> {
+        [
+            (11, "first", false),
+            (22, "second", true),
+            (33, "third", false),
+        ]
+        .map(|(id, label, checked)| MenuItem { id, label, checked })
+        .into()
+    }
+    fn command(&mut self, id: u32, _tray: &Tray) -> Flow {
+        self.commands.borrow_mut().push(id);
+        Flow::Quit
+    }
+    fn files_changed(&mut self, _tray: &Tray) {}
+    fn watch_lost(&mut self, _tray: &Tray) {}
+    fn started(&mut self, _tray: &Tray, _watching: bool) {
+        let _ = self.started.send(());
+    }
+}
+
+/// Whether thread `tid` has a popup menu on screen (`#32768` is the system menu class).
+fn menu_open(tid: u32) -> bool {
+    let class: Vec<u16> = "#32768\0".encode_utf16().collect();
+    let mut hwnd = null_mut();
+    loop {
+        // SAFETY: the class name is NUL-terminated; null parent means top level.
+        hwnd = unsafe { FindWindowExW(null_mut(), hwnd, class.as_ptr(), null()) };
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: plain queries; a null pid pointer is allowed.
+        let ours = unsafe { GetWindowThreadProcessId(hwnd, null_mut()) } == tid
+            && unsafe { IsWindowVisible(hwnd) } != 0;
+        if ours {
+            return true;
+        }
+    }
+}
+
+/// Posts to our own hidden window only; no input is injected into the system.
+fn post(tid: u32, message: u32, wparam: usize, lparam: u32) {
+    let hwnd = hidden_window_of(tid).expect("hidden window");
+    // SAFETY: none of the messages used here carries a pointer.
+    assert_ne!(
+        unsafe { PostMessageW(hwnd, message, wparam, lparam as isize) },
+        0
+    );
+}
+
+/// `WM_APP + 1` is the private tray callback message of `app_loop.rs`.
+#[test]
+#[ignore = "needs a desktop session; opens the tray menu at the mouse cursor and takes focus; do not use the keyboard or mouse while it runs"]
+fn tray_menu_reports_the_chosen_id_and_nothing_on_escape() {
+    let tid = thread_id();
+    let (started, started_rx) = mpsc::channel();
+    let driver = thread::spawn(move || {
+        let result = std::panic::catch_unwind(|| {
+            started_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("App::started was not called");
+            let open = |click| {
+                post(tid, WM_APP + 1, 0, click);
+                assert!(wait_until(|| menu_open(tid)), "the menu did not open");
+            };
+            let key = |vk: u16| post(tid, WM_KEYDOWN, usize::from(vk), 0);
+
+            open(WM_RBUTTONUP);
+            key(VK_ESCAPE);
+            assert!(wait_until(|| !menu_open(tid)), "Esc did not close the menu");
+
+            open(WM_LBUTTONUP);
+            key(VK_DOWN);
+            key(VK_DOWN);
+            key(VK_RETURN);
+            // `Flow::Quit` ends the loop, which destroys the hidden window.
+            assert!(
+                wait_until(|| hidden_window_of(tid).is_none()),
+                "the loop did not end after choosing an item"
+            );
+        });
+        // Never leave a menu on the user's screen.
+        if let Some(hwnd) = hidden_window_of(tid) {
+            // SAFETY: WM_CANCELMODE carries no pointers.
+            unsafe { PostMessageW(hwnd, WM_CANCELMODE, 0, 0) };
+            close_loop(tid);
+        }
+        result
+    });
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let app = MenuApp {
+        commands: Rc::clone(&commands),
+        started,
+    };
+    let dir = TempDir::new("menu");
+    let watchdog = Watchdog::new(Duration::from_secs(30));
+    run(Box::new(app), "platform test", &dir.0).expect("run() failed");
+    if let Err(panic) = driver.join().expect("driver thread") {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(!watchdog.fired());
+    // Exactly one command: the escaped menu reported nothing.
+    assert_eq!(*commands.borrow(), [22]);
 }
 
 // ---- monitors (FR-03) -------------------------------------------------------

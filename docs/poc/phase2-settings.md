@@ -101,3 +101,12 @@ Phase 1의 유휴값 1.41 MiB와 같다.
 | S-6 | 화면 낭독기 | 내레이터로 위치 라디오 버튼 이동 | "Top left" 등으로 읽힘 |
 
 설정 창 모양은 `PrintWindow` 캡처 1장(96 DPI, 오류 문구 2줄)으로만 확인했고 잘림은 없었다.
+
+## 추가 확인 (2026-12-12): `--portable` 인자와 주석 유지
+
+release exe 2개와 주석이 든 CRLF `config.ini`를 빈 폴더에 두고 설정 앱을 `--portable`로 실행했다. Offset X를 `42`로 바꾸고 Save 버튼에 `BM_CLICK`을 보냈다.
+
+- 파일은 `offset_x` 값만 바뀐 것과 정확히 일치했다(머리 주석, 줄 끝 `#`·`;` 주석, 마지막 주석, CRLF 유지).
+- `config.ini.tmp` 없음, `WM_CLOSE`로 정상 종료, `%APPDATA%\custom-windows-message`는 전후 모두 없음.
+- 한계: exe 옆에 `config.ini`가 있으면 인자 없이도 같은 파일을 쓰므로, 이 실험은 `--portable`의 효과를 구분하지 못한다. 확인한 것은 "`--portable`을 줘도 깨지지 않고 주석이 유지된다"까지다.
+- `--appdata`는 `%APPDATA%`에 쓰게 되므로 실행하지 않았다(**미확인**).
