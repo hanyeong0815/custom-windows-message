@@ -5,7 +5,7 @@
 # Build first:  cargo build --release; cargo build -p platform --example poc_probe
 param(
     [int]$Count = 1,
-    [ValidateSet('', 'top-center', 'bottom-right')][string]$Anchor = '',
+    [ValidateSet('', 'top-center', 'bottom-left', 'bottom-right')][string]$Anchor = '',
     [string]$Monitor = 'primary',
     [int]$Seconds = 45,
     [string]$WorkDir = (Join-Path $env:TEMP 'cwm-large-toasts'),
