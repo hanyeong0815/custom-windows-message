@@ -170,7 +170,7 @@ fn main() -> ExitCode {
     let mut file = store::Settings::new(path);
     // On an error `file.config` stays the default.
     let status = file.reload().map_or_else(String::new, |error| {
-        format!("Settings file error, showing defaults (Save overwrites it): {error}")
+        format!("Settings file error, showing defaults (Save replaces it if it can be read): {error}")
     });
 
     let (labels, modes) = monitor_choices(&platform::monitors(), file.config.monitor);

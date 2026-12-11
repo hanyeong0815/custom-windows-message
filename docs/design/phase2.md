@@ -49,6 +49,9 @@ pub fn run_form(title: &str, monitor_labels: &[String], initial: FormValues, sta
 // config (순수 + std 파일 경로)
 pub fn to_ini(config: &Config) -> String;                    // parse(to_ini(c)) == Ok(c)
 pub fn locate(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf;  // core와 설정 앱이 같은 규칙 사용
+pub fn mode_arg(exe_dir: &Path, path: &Path) -> &'static str;     // core가 설정 앱에 넘기는 --portable / --appdata
+pub fn locate_for(arg: Option<&OsStr>, exe_dir: &Path, appdata: Option<&Path>) -> PathBuf; // 설정 앱
+pub fn update_ini(existing: &str, config: &Config) -> String;      // 주석을 유지하고 값만 교체
 ```
 
 ## 저장
