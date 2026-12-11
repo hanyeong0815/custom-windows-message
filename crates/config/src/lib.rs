@@ -1,6 +1,7 @@
 //! Settings model, parsing and validation. OS-independent.
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -129,15 +130,44 @@ pub fn to_ini(config: &Config) -> String {
     .concat()
 }
 
+const FILE_NAME: &str = "config.ini";
+const PORTABLE_ARG: &str = "--portable";
+const APPDATA_ARG: &str = "--appdata";
+
 /// `config.ini` in `exe_dir` if there is one (portable mode), else under `appdata`.
 pub fn locate(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
-    const FILE_NAME: &str = "config.ini";
     let portable = exe_dir.join(FILE_NAME);
+    if portable.exists() {
+        portable
+    } else {
+        roaming(exe_dir, appdata)
+    }
+}
+
+/// The `appdata` location; next to the exe if there is no usable `appdata`.
+fn roaming(exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
     match appdata {
-        Some(dir) if dir.is_absolute() && !portable.exists() => {
-            dir.join("custom-windows-message").join(FILE_NAME)
-        }
-        _ => portable,
+        Some(dir) if dir.is_absolute() => dir.join("custom-windows-message").join(FILE_NAME),
+        _ => exe_dir.join(FILE_NAME),
+    }
+}
+
+/// The argument that tells the settings app which location `path` is.
+pub fn mode_arg(exe_dir: &Path, path: &Path) -> &'static str {
+    if path.parent() == Some(exe_dir) {
+        PORTABLE_ARG
+    } else {
+        APPDATA_ARG
+    }
+}
+
+/// Like `locate`, but a `mode_arg` value fixes the location whatever files exist now.
+/// Any other argument is ignored: a path is never taken from the command line.
+pub fn locate_for(arg: Option<&OsStr>, exe_dir: &Path, appdata: Option<&Path>) -> PathBuf {
+    match arg.and_then(OsStr::to_str) {
+        Some(PORTABLE_ARG) => exe_dir.join(FILE_NAME),
+        Some(APPDATA_ARG) => roaming(exe_dir, appdata),
+        _ => locate(exe_dir, appdata),
     }
 }
 
@@ -289,6 +319,24 @@ mod tests {
         std::fs::write(&portable, "")?;
         assert_eq!(locate(&dir, Some(&appdata)), portable);
         std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn mode_arg_keeps_the_location_the_resident_app_chose() {
+        // Neither directory exists, so `locate` alone would answer `roaming`.
+        let exe_dir = std::env::temp_dir().join("cwm-no-such-dir");
+        let appdata = exe_dir.join("roaming");
+        let roaming = appdata.join("custom-windows-message").join("config.ini");
+        let portable = exe_dir.join("config.ini");
+        for path in [&portable, &roaming] {
+            let arg = OsStr::new(mode_arg(&exe_dir, path));
+            assert_eq!(&locate_for(Some(arg), &exe_dir, Some(&appdata)), path);
+        }
+        let appdata_arg = Some(OsStr::new("--appdata"));
+        assert_eq!(locate_for(appdata_arg, &exe_dir, None), portable);
+        for other in [None, Some(OsStr::new("C:\\elsewhere.ini"))] {
+            assert_eq!(locate_for(other, &exe_dir, Some(&appdata)), roaming);
+        }
     }
 
     #[test]
