@@ -3,9 +3,12 @@
 //! Event based only: a global SHOW/CREATE hook spots the popup, then LOCATIONCHANGE,
 //! DESTROY and HIDE hooks limited to the popup's thread keep it in place until it is
 //! hidden or destroyed. Window titles and contents are never read.
+//!
+//! Diagnostics go to stderr only, and only about KakaoTalk's windows.
 
 use std::cell::RefCell;
-use std::io;
+use std::fmt;
+use std::io::{self, Write};
 use std::ptr::null_mut;
 
 use placement::{Anchor, place};
@@ -25,33 +28,102 @@ use crate::win_event::Hook;
 use crate::window::{WindowId, class_name, process_and_thread, window_rect, work_area};
 use crate::{Point, Rect, WindowInfo, move_window, query_window};
 
-/// True for the Kakao popup at the moment it is first shown (docked to a work area
-/// corner). After we move it, this no longer holds: track it by handle instead.
-fn is_kakao_popup(w: &WindowInfo, style: u32, exstyle: u32) -> bool {
-    w.exe.eq_ignore_ascii_case(KAKAO_EXE)
-        && w.class == KAKAO_POPUP_CLASS
-        && style & WS_POPUP != 0
-        && exstyle & KAKAO_POPUP_EXSTYLE == KAKAO_POPUP_EXSTYLE
-        && KAKAO_POPUP_WIDTH.contains(&w.rect.width())
-        && w.rect.height() <= KAKAO_POPUP_MAX_HEIGHT
-        && docked_to_corner(w.rect, w.work_area)
+/// Names of the popup conditions `w` fails; empty means it is the Kakao popup at the
+/// moment it is first shown (docked to a work area corner). After we move it, this no
+/// longer holds: track it by handle instead.
+fn popup_failures(w: &WindowInfo, style: u32, exstyle: u32) -> Vec<&'static str> {
+    failed([
+        ("exe", w.exe.eq_ignore_ascii_case(KAKAO_EXE)),
+        ("class", w.class == KAKAO_POPUP_CLASS),
+        ("WS_POPUP", style & WS_POPUP != 0),
+        (
+            "exstyle",
+            exstyle & KAKAO_POPUP_EXSTYLE == KAKAO_POPUP_EXSTYLE,
+        ),
+        ("width", KAKAO_POPUP_WIDTH.contains(&w.rect.width())),
+        ("height", w.rect.height() <= KAKAO_POPUP_MAX_HEIGHT),
+        ("corner", docked_to_corner(w.rect, w.work_area)),
+    ])
 }
 
-/// True only for the shadow of this popup, not of a Kakao chat or main window: same
-/// thread, popup size + 8, and either still at Kakao's corner or already beside the popup.
-fn is_popup_shadow(s: &WindowInfo, popup: &WindowInfo) -> bool {
+/// Names of the shadow conditions `s` fails; empty only for the shadow of this popup,
+/// not of a Kakao chat or main window: same thread, popup size + 8, and either still at
+/// Kakao's corner or already beside the popup.
+fn shadow_failures(s: &WindowInfo, popup: &WindowInfo) -> Vec<&'static str> {
     let beside_popup = (s.rect.left, s.rect.top)
         == (
             popup.rect.left + KAKAO_SHADOW_OFFSET.0,
             popup.rect.top + KAKAO_SHADOW_OFFSET.1,
         );
-    s.exe.eq_ignore_ascii_case(KAKAO_EXE)
-        && s.class == KAKAO_SHADOW_CLASS
-        && (s.pid, s.tid) == (popup.pid, popup.tid)
-        && s.rect.width() == popup.rect.width() + KAKAO_SHADOW_GROW
-        && (s.rect.height() - popup.rect.height() - KAKAO_SHADOW_GROW).abs()
-            <= KAKAO_SHADOW_HEIGHT_SLACK
-        && (beside_popup || docked_to_corner(s.rect, s.work_area))
+    let height_off = (s.rect.height() - popup.rect.height() - KAKAO_SHADOW_GROW).abs();
+    failed([
+        ("exe", s.exe.eq_ignore_ascii_case(KAKAO_EXE)),
+        ("class", s.class == KAKAO_SHADOW_CLASS),
+        ("pid/tid", (s.pid, s.tid) == (popup.pid, popup.tid)),
+        (
+            "width",
+            s.rect.width() == popup.rect.width() + KAKAO_SHADOW_GROW,
+        ),
+        ("height", height_off <= KAKAO_SHADOW_HEIGHT_SLACK),
+        (
+            "position",
+            beside_popup || docked_to_corner(s.rect, s.work_area),
+        ),
+    ])
+}
+
+fn failed<const N: usize>(checks: [(&'static str, bool); N]) -> Vec<&'static str> {
+    checks
+        .into_iter()
+        .filter_map(|(name, ok)| (!ok).then_some(name))
+        .collect()
+}
+
+#[cfg(test)]
+fn is_kakao_popup(w: &WindowInfo, style: u32, exstyle: u32) -> bool {
+    popup_failures(w, style, exstyle).is_empty()
+}
+
+#[cfg(test)]
+fn is_popup_shadow(s: &WindowInfo, popup: &WindowInfo) -> bool {
+    shadow_failures(s, popup).is_empty()
+}
+
+/// One stderr line. Not `eprintln!`: it panics when stderr is a closed pipe, and a panic
+/// inside the WinEvent callback aborts the process.
+fn diag(line: fmt::Arguments) {
+    let _ = writeln!(io::stderr(), "[kakao] {line}");
+}
+
+/// A Kakao popup/shadow window was seen: its properties and what we did with it.
+fn diag_seen(event: u32, info: &WindowInfo, style: u32, exstyle: u32, verdict: fmt::Arguments) {
+    let (r, a) = (info.rect, info.work_area);
+    diag(format_args!(
+        "{} class={} exe={} style=0x{style:08X} exstyle=0x{exstyle:08X} \
+         rect=({},{} {}x{}) work=({},{} {}x{}) -> {verdict}",
+        event_name(event),
+        info.class,
+        info.exe,
+        r.left,
+        r.top,
+        r.width(),
+        r.height(),
+        a.left,
+        a.top,
+        a.width(),
+        a.height(),
+    ));
+}
+
+fn event_name(event: u32) -> &'static str {
+    match event {
+        EVENT_OBJECT_CREATE => "CREATE",
+        EVENT_OBJECT_SHOW => "SHOW",
+        EVENT_OBJECT_HIDE => "HIDE",
+        EVENT_OBJECT_DESTROY => "DESTROY",
+        EVENT_OBJECT_LOCATIONCHANGE => "LOCATIONCHANGE",
+        _ => "?",
+    }
 }
 
 fn docked_to_corner(r: Rect, area: Rect) -> bool {
@@ -76,6 +148,8 @@ fn shadow_target(popup: Point) -> Point {
 /// expected class to `still_ours`. A mismatch guards against a recycled handle and stops
 /// tracking instead of moving someone else's window.
 struct Tracked {
+    /// "popup" or "shadow", for diagnostics.
+    name: &'static str,
     id: WindowId,
     pid: u32,
     tid: u32,
@@ -95,7 +169,13 @@ struct Pending {
 
 impl Tracked {
     fn new(id: WindowId, info: &WindowInfo) -> Self {
+        let name = if info.class == KAKAO_SHADOW_CLASS {
+            "shadow"
+        } else {
+            "popup"
+        };
         Self {
+            name,
             id,
             pid: info.pid,
             tid: info.tid,
@@ -143,10 +223,33 @@ impl Tracked {
     }
 
     fn steer(&mut self, now: Rect, at: Point) {
-        if let Some(at) = self.next_move(now, at)
-            && !move_window(self.id, at)
-        {
+        let Some(at) = self.next_move(now, at) else {
+            return;
+        };
+        let ok = move_window(self.id, at);
+        // Read the error before writing anything: output would overwrite it.
+        let error = (!ok).then(io::Error::last_os_error);
+        diag(format_args!(
+            "move {} from=({},{} {}x{}) to=({},{}) count={}",
+            self.name,
+            now.left,
+            now.top,
+            now.width(),
+            now.height(),
+            at.x,
+            at.y,
+            self.moves,
+        ));
+        if let Some(e) = error {
+            diag(format_args!("move_window failed ({}): {e}", self.name));
             self.pending = None;
+        }
+        // `moves` passes through the cap only once, so this is printed once per window.
+        if self.moves == KAKAO_MAX_MOVES {
+            diag(format_args!(
+                "move cap {KAKAO_MAX_MOVES} reached ({}): no more moves",
+                self.name
+            ));
         }
     }
 }
@@ -183,6 +286,10 @@ thread_local! {
 pub fn run_kakao_popup_probe(anchor: Anchor, offset: Point) -> io::Result<()> {
     // SAFETY: no preconditions; must run before any window is created.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    diag(format_args!(
+        "start anchor={anchor:?} offset=({},{})",
+        offset.x, offset.y
+    ));
     STATE.set(Some(State {
         anchor,
         offset,
@@ -195,6 +302,9 @@ pub fn run_kakao_popup_probe(anchor: Anchor, offset: Point) -> io::Result<()> {
     if hooks.iter().any(Option::is_none) {
         return Err(io::Error::other("SetWinEventHook failed"));
     }
+    diag(format_args!(
+        "hooks installed, waiting for KakaoTalk popups"
+    ));
     let mut msg = MSG::default();
     // Blocks until a message or event arrives: no timer, no polling.
     // SAFETY: `msg` is a valid out pointer.
@@ -230,7 +340,7 @@ unsafe extern "system" fn on_win_event(
             return;
         };
         match event {
-            EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW => on_shown(state, window),
+            EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW => on_shown(state, event, window),
             EVENT_OBJECT_LOCATIONCHANGE => {
                 if state.is_popup(window) || state.is_shadow(window) {
                     reconcile(state);
@@ -238,7 +348,7 @@ unsafe extern "system" fn on_win_event(
                     && class_name(window).as_deref() == Some(KAKAO_SHADOW_CLASS)
                 {
                     // The shadow's SHOW may have come before the popup's.
-                    adopt_shadow(state, window);
+                    adopt_shadow(state, event, window);
                 }
             }
             // A hidden popup is let go. SHOW re-identifies it only if Kakao shows it again at the
@@ -246,10 +356,12 @@ unsafe extern "system" fn on_win_event(
             // Dropping the hooks here unhooks the one that is calling us: allowed on the
             // owning thread, but not yet confirmed on a real desktop.
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE if state.is_popup(window) => {
+                diag(format_args!("untrack popup: {}", event_name(event)));
                 state.popup = None;
                 state.shadow = None;
             }
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE if state.is_shadow(window) => {
+                diag(format_args!("untrack shadow: {}", event_name(event)));
                 state.shadow = None;
             }
             _ => {}
@@ -257,34 +369,51 @@ unsafe extern "system" fn on_win_event(
     });
 }
 
-fn on_shown(state: &mut State, window: WindowId) {
+fn on_shown(state: &mut State, event: u32, window: WindowId) {
     // Every window on the desktop comes through here: reject on the class name before
     // query_window opens the owning process.
     let Some(class) = class_name(window) else {
         return;
     };
     if class == KAKAO_SHADOW_CLASS {
-        adopt_shadow(state, window);
+        adopt_shadow(state, event, window);
         return;
     }
     if class != KAKAO_POPUP_CLASS {
         return;
     }
+    let Some(info) = query_window(window) else {
+        diag(format_args!(
+            "{} class={class}: query_window failed",
+            event_name(event)
+        ));
+        return;
+    };
+    // Other programs may use the same class: say nothing about them.
+    if !info.exe.eq_ignore_ascii_case(KAKAO_EXE) {
+        return;
+    }
+    let (style, exstyle) = window_styles(window);
+    let seen = |verdict: fmt::Arguments| diag_seen(event, &info, style, exstyle, verdict);
     // CREATE then SHOW for the same popup: keep its hooks and move count.
     if state.is_popup(window) {
+        seen(format_args!("already tracked"));
         reconcile(state);
         return;
     }
-    let Some(info) = query_window(window) else {
-        return;
-    };
-    let (style, exstyle) = window_styles(window);
-    if !is_kakao_popup(&info, style, exstyle) {
+    let failures = popup_failures(&info, style, exstyle);
+    if !failures.is_empty() {
+        seen(format_args!("rejected popup, failed: {failures:?}"));
         return;
     }
     let Some(hooks) = popup_hooks(info.pid, info.tid) else {
+        seen(format_args!("rejected popup: its hooks were not installed"));
         return;
     };
+    seen(format_args!("adopted popup"));
+    if state.popup.is_some() {
+        diag(format_args!("untrack popup: replaced by a new one"));
+    }
     state.popup = Some(Popup {
         window: Tracked::new(window, &info),
         _hooks: hooks,
@@ -293,22 +422,39 @@ fn on_shown(state: &mut State, window: WindowId) {
     reconcile(state);
 }
 
-fn adopt_shadow(state: &mut State, window: WindowId) {
+fn adopt_shadow(state: &mut State, event: u32, window: WindowId) {
     if state.is_shadow(window) {
         reconcile(state);
         return;
     }
-    let Some(popup) = &state.popup else {
+    let Some(info) = query_window(window) else {
+        diag(format_args!(
+            "{} class={KAKAO_SHADOW_CLASS}: query_window failed",
+            event_name(event)
+        ));
         return;
     };
-    let (Some(popup_info), Some(info)) = (query_window(popup.window.id), query_window(window))
-    else {
+    if !info.exe.eq_ignore_ascii_case(KAKAO_EXE) {
         return;
-    };
-    if is_popup_shadow(&info, &popup_info) {
-        state.shadow = Some(Tracked::new(window, &info));
-        reconcile(state);
     }
+    let (style, exstyle) = window_styles(window);
+    let seen = |verdict: fmt::Arguments| diag_seen(event, &info, style, exstyle, verdict);
+    let Some(popup) = &state.popup else {
+        seen(format_args!("rejected shadow: no popup tracked"));
+        return;
+    };
+    let Some(popup_info) = query_window(popup.window.id) else {
+        seen(format_args!("rejected shadow: popup query failed"));
+        return;
+    };
+    let failures = shadow_failures(&info, &popup_info);
+    if !failures.is_empty() {
+        seen(format_args!("rejected shadow, failed: {failures:?}"));
+        return;
+    }
+    seen(format_args!("adopted shadow"));
+    state.shadow = Some(Tracked::new(window, &info));
+    reconcile(state);
 }
 
 /// Events only from the thread that owns the popup. The shadow is assumed to be on the
@@ -335,6 +481,7 @@ fn reconcile(state: &mut State) {
     };
     if !popup.window.still_ours(KAKAO_POPUP_CLASS) {
         // Gone, or the handle now belongs to another window: stop, never move it.
+        diag(format_args!("untrack popup: handle gone or reused"));
         state.popup = None;
         state.shadow = None;
         return;
@@ -342,12 +489,14 @@ fn reconcile(state: &mut State) {
     // A failed read is skipped; the next location event tries again.
     let (Some(rect), Some(area)) = (window_rect(popup.window.id), work_area(popup.window.id))
     else {
+        diag(format_args!("popup rect or work area read failed"));
         return;
     };
     let target = popup_target(rect, area, state.anchor, state.offset);
     popup.window.steer(rect, target);
     if let Some(shadow) = state.shadow.as_mut() {
         if !shadow.still_ours(KAKAO_SHADOW_CLASS) {
+            diag(format_args!("untrack shadow: handle gone or reused"));
             state.shadow = None;
         } else if let Some(rect) = window_rect(shadow.id) {
             shadow.steer(rect, shadow_target(target));
@@ -591,6 +740,22 @@ mod tests {
         let mut p = ok;
         p.pid = 2;
         assert!(!is_popup_shadow(&p, &popup));
+    }
+
+    #[test]
+    fn rejection_names_exactly_the_failed_conditions() {
+        let popup = popup_at(2248, 1257, 310, 130);
+        assert!(popup_failures(&popup, STYLE, EX).is_empty());
+        assert_eq!(
+            popup_failures(&popup_at(1000, 600, 600, 130), 0, 0),
+            ["WS_POPUP", "exstyle", "width", "corner"]
+        );
+        let mut s = info("Other", "Other.exe", 500, 500, 100, 300);
+        s.tid = 2;
+        assert_eq!(
+            shadow_failures(&s, &popup),
+            ["exe", "class", "pid/tid", "width", "height", "position"]
+        );
     }
 
     fn tracked() -> Tracked {
