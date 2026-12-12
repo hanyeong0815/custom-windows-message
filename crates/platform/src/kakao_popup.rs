@@ -72,8 +72,9 @@ fn shadow_target(popup: Point) -> Point {
     }
 }
 
-/// A Kakao window we move. pid/tid/class from identification guard against a
-/// recycled handle: a mismatch stops tracking instead of moving someone else's window.
+/// A Kakao window we move. pid/tid are stored from identification; the caller passes the
+/// expected class to `still_ours`. A mismatch guards against a recycled handle and stops
+/// tracking instead of moving someone else's window.
 struct Tracked {
     id: WindowId,
     pid: u32,
@@ -87,7 +88,8 @@ struct Pending {
     at: Point,
     /// The rect we read when we sent it.
     from: Rect,
-    /// Events since then that still showed `from`.
+    /// `next_move` calls since then that still showed `from`. Every `reconcile` calls it
+    /// for the popup and again for the shadow, so popup and shadow events both count.
     waited: u32,
 }
 
@@ -239,7 +241,8 @@ unsafe extern "system" fn on_win_event(
                     adopt_shadow(state, window);
                 }
             }
-            // A hidden popup is let go; if Kakao shows it again, SHOW re-identifies it.
+            // A hidden popup is let go. SHOW re-identifies it only if Kakao shows it again at the
+            // work area corner (a popup we moved elsewhere is not recognised until it resets).
             // Dropping the hooks here unhooks the one that is calling us: allowed on the
             // owning thread, but not yet confirmed on a real desktop.
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE if state.is_popup(window) => {
@@ -479,5 +482,196 @@ mod tests {
         let top = popup_target(size(130), AREA, Anchor::TopLeft, offset);
         assert_eq!(top, Point { x: 0, y: 0 });
         assert_eq!(shadow_target(top), Point { x: -4, y: -3 });
+    }
+
+    const STYLE: u32 = 0x8400_0000;
+    const EX: u32 = 0x0008_0088;
+
+    fn popup_at(x: i32, y: i32, w: i32, h: i32) -> WindowInfo {
+        info("EVA_Window_Dblclk", "KakaoTalk.exe", x, y, w, h)
+    }
+
+    #[test]
+    fn popup_width_bounds_are_inclusive() {
+        // Anchor the right edge at 2558 so every width stays docked.
+        let at = |w| popup_at(2558 - w, 1257, w, 130);
+        assert!(!is_kakao_popup(&at(279), STYLE, EX));
+        assert!(is_kakao_popup(&at(280), STYLE, EX));
+        assert!(is_kakao_popup(&at(340), STYLE, EX));
+        assert!(!is_kakao_popup(&at(341), STYLE, EX));
+    }
+
+    #[test]
+    fn popup_height_bound_is_inclusive() {
+        // Bottom edge fixed at 1387 (docked).
+        let at = |h| popup_at(2248, 1387 - h, 310, h);
+        assert!(is_kakao_popup(&at(KAKAO_POPUP_MAX_HEIGHT), STYLE, EX));
+        assert!(!is_kakao_popup(&at(KAKAO_POPUP_MAX_HEIGHT + 1), STYLE, EX));
+    }
+
+    #[test]
+    fn corner_tolerance_is_inclusive() {
+        let t = KAKAO_DOCK_TOLERANCE;
+        // Horizontal: right edge t / t+1 away from the area's right edge; top docked.
+        let h = |gap| popup_at(2560 - gap - 310, 1257, 310, 130);
+        assert!(is_kakao_popup(&h(t), STYLE, EX));
+        assert!(!is_kakao_popup(&h(t + 1), STYLE, EX));
+        // Vertical: bottom edge t / t+1 away from the area's bottom edge.
+        let v = |gap| popup_at(2248, 1392 - gap - 130, 310, 130);
+        assert!(is_kakao_popup(&v(t), STYLE, EX));
+        assert!(!is_kakao_popup(&v(t + 1), STYLE, EX));
+        // Left/top edges count too.
+        assert!(is_kakao_popup(&popup_at(t, t, 310, 130), STYLE, EX));
+        assert!(!is_kakao_popup(
+            &popup_at(t + 1, t + 1, 310, 130),
+            STYLE,
+            EX
+        ));
+    }
+
+    #[test]
+    fn every_required_style_bit_is_needed() {
+        let p = popup_at(2248, 1257, 310, 130);
+        assert!(!is_kakao_popup(&p, STYLE & !WS_POPUP, EX));
+        for bit in [0x0008_0000, 0x0000_0080, 0x0000_0008] {
+            assert!(!is_kakao_popup(&p, STYLE, EX & !bit), "bit {bit:#x}");
+        }
+        // Extra bits are fine.
+        assert!(is_kakao_popup(&p, STYLE, EX | 0x0000_0100));
+    }
+
+    #[test]
+    fn wrong_class_or_exe_is_not_the_popup() {
+        let ok = popup_at(2248, 1257, 310, 130);
+        let mut c = ok.clone();
+        c.class = "EVA_Window".into();
+        assert!(!is_kakao_popup(&c, STYLE, EX));
+        c.class = "eva_window_dblclk".into(); // class match is exact
+        assert!(!is_kakao_popup(&c, STYLE, EX));
+        let mut e = ok;
+        e.exe = "KakaoTalk.exe.bak".into();
+        assert!(!is_kakao_popup(&e, STYLE, EX));
+    }
+
+    #[test]
+    fn shadow_size_must_match_exactly_in_width_and_within_slack_in_height() {
+        let popup = popup_at(2248, 1257, 310, 130);
+        let s = |w, h| info("KakaoTalkShadowWndClass", "KakaoTalk.exe", 2244, 1254, w, h);
+        let w = 310 + KAKAO_SHADOW_GROW;
+        for bad in [w - 1, w + 1] {
+            assert!(!is_popup_shadow(&s(bad, 138), &popup), "width {bad}");
+        }
+        assert!(is_popup_shadow(&s(w, 138), &popup));
+        let base = 130 + KAKAO_SHADOW_GROW;
+        let k = KAKAO_SHADOW_HEIGHT_SLACK;
+        assert!(is_popup_shadow(&s(w, base + k), &popup));
+        assert!(is_popup_shadow(&s(w, base - k), &popup));
+        assert!(!is_popup_shadow(&s(w, base + k + 1), &popup));
+        assert!(!is_popup_shadow(&s(w, base - k - 1), &popup));
+    }
+
+    #[test]
+    fn shadow_wrong_class_or_exe_is_rejected() {
+        let popup = popup_at(2248, 1257, 310, 130);
+        let ok = info(
+            "KakaoTalkShadowWndClass",
+            "KakaoTalk.exe",
+            2244,
+            1254,
+            318,
+            138,
+        );
+        assert!(is_popup_shadow(&ok, &popup));
+        let mut c = ok.clone();
+        c.class = "Other".into();
+        assert!(!is_popup_shadow(&c, &popup));
+        let mut e = ok.clone();
+        e.exe = "Other.exe".into();
+        assert!(!is_popup_shadow(&e, &popup));
+        let mut p = ok;
+        p.pid = 2;
+        assert!(!is_popup_shadow(&p, &popup));
+    }
+
+    fn tracked() -> Tracked {
+        Tracked::new(WindowId::from_hwnd(null_mut()), &info("c", "e", 0, 0, 1, 1))
+    }
+
+    const FROM: Rect = Rect {
+        left: 2248,
+        top: 1257,
+        right: 2558,
+        bottom: 1387,
+    };
+    const AT: Point = Point { x: 0, y: 0 };
+
+    #[test]
+    fn resend_happens_on_the_event_after_patience_is_used_up() {
+        let mut t = tracked();
+        assert_eq!(t.next_move(FROM, AT), Some(AT));
+        // PATIENCE events are swallowed, the next same-rect event resends.
+        for _ in 0..KAKAO_PENDING_PATIENCE {
+            assert_eq!(t.next_move(FROM, AT), None);
+        }
+        assert_eq!(t.next_move(FROM, AT), Some(AT));
+        // The new send starts a fresh wait.
+        assert_eq!(t.next_move(FROM, AT), None);
+    }
+
+    #[test]
+    fn a_different_target_is_sent_even_while_pending() {
+        let mut t = tracked();
+        assert_eq!(t.next_move(FROM, AT), Some(AT));
+        let other = Point { x: 5, y: 5 };
+        assert_eq!(t.next_move(FROM, other), Some(other));
+    }
+
+    #[test]
+    fn move_cap_applies_to_popup_and_shadow_independently() {
+        let (mut popup, mut shadow) = (tracked(), tracked());
+        let mut sent = 0;
+        // A different rect every time defeats the pending check, so only the cap stops it.
+        for i in 0..KAKAO_MAX_MOVES + 5 {
+            let now = Rect {
+                top: i as i32,
+                ..FROM
+            };
+            if popup.next_move(now, AT).is_some() {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, KAKAO_MAX_MOVES);
+        assert_eq!(popup.moves, KAKAO_MAX_MOVES);
+        // The shadow still has its whole budget.
+        assert_eq!(shadow.next_move(FROM, AT), Some(AT));
+        assert_eq!(shadow.moves, 1);
+        // And the popup stays capped.
+        let again = Rect { top: -1, ..FROM };
+        assert_eq!(popup.next_move(again, AT), None);
+    }
+
+    #[test]
+    fn failed_move_clears_pending() {
+        // A null hwnd makes SetWindowPos fail without touching any real window.
+        let mut t = tracked();
+        t.steer(FROM, AT);
+        assert!(t.pending.is_none());
+        assert_eq!(t.moves, 1);
+    }
+
+    #[test]
+    fn arriving_clears_pending_so_a_later_identical_move_is_sent() {
+        let mut t = tracked();
+        assert_eq!(t.next_move(FROM, AT), Some(AT));
+        let there = Rect {
+            left: 0,
+            top: 0,
+            right: 310,
+            bottom: 130,
+        };
+        assert_eq!(t.next_move(there, AT), None);
+        assert!(t.pending.is_none());
+        // Kakao puts it back to the very same rect: not mistaken for the old pending.
+        assert_eq!(t.next_move(FROM, AT), Some(AT));
     }
 }
