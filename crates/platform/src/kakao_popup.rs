@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::constants::*;
 use crate::win_event::Hook;
-use crate::window::{WindowId, class_name};
+use crate::window::{WindowId, class_name, process_and_thread, window_rect, work_area};
 use crate::{Point, Rect, WindowInfo, move_window, query_window};
 
 /// True for the Kakao popup at the moment it is first shown (docked to a work area
@@ -61,8 +61,8 @@ fn docked_to_corner(r: Rect, area: Rect) -> bool {
 }
 
 /// Target for the popup at its current size; the size changes during Kakao's animation.
-fn popup_target(info: &WindowInfo, anchor: Anchor, offset: Point) -> Point {
-    place(info.work_area, info.rect.size(), anchor, offset)
+fn popup_target(rect: Rect, area: Rect, anchor: Anchor, offset: Point) -> Point {
+    place(area, rect.size(), anchor, offset)
 }
 
 fn shadow_target(popup: Point) -> Point {
@@ -79,8 +79,16 @@ struct Tracked {
     pid: u32,
     tid: u32,
     moves: u32,
-    /// Target of our last (asynchronous) move that no location event has shown yet.
-    pending: Option<Point>,
+    pending: Option<Pending>,
+}
+
+/// Our last (asynchronous) move, not yet seen to land.
+struct Pending {
+    at: Point,
+    /// The rect we read when we sent it.
+    from: Rect,
+    /// Events since then that still showed `from`.
+    waited: u32,
 }
 
 impl Tracked {
@@ -94,25 +102,41 @@ impl Tracked {
         }
     }
 
-    fn is(&self, info: &WindowInfo, class: &str) -> bool {
-        (info.pid, info.tid) == (self.pid, self.tid)
-            && info.class == class
-            && info.exe.eq_ignore_ascii_case(KAKAO_EXE)
+    /// False once the window is gone or its handle belongs to another window. The same
+    /// pid as at identification stands for the same exe, so no process is opened here.
+    fn still_ours(&self, class: &str) -> bool {
+        process_and_thread(self.id) == Some((self.pid, self.tid))
+            && class_name(self.id).as_deref() == Some(class)
     }
 
-    /// Where to move the window now, if anywhere. Being at `at` clears `pending`;
-    /// otherwise a move already on its way there (SWP_ASYNCWINDOWPOS: the rect we read
-    /// is still the old one) is not sent again, and `KAKAO_MAX_MOVES` caps the total.
+    /// Where to move the window now, if anywhere. SWP_ASYNCWINDOWPOS means the rect we
+    /// read right after a move is still the old one, so a move is not resent while the
+    /// window still shows exactly the rect it was sent from (up to
+    /// `KAKAO_PENDING_PATIENCE` events). Any other rect means Kakao moved it since:
+    /// resend. Events are handled late and we read the current rect, so a landing can be
+    /// missed; this does not rely on seeing it. `KAKAO_MAX_MOVES` caps the total.
     fn next_move(&mut self, now: Rect, at: Point) -> Option<Point> {
         if (now.left, now.top) == (at.x, at.y) {
             self.pending = None;
             return None;
         }
-        if self.pending == Some(at) || self.moves >= KAKAO_MAX_MOVES {
+        if let Some(p) = self.pending.as_mut()
+            && p.at == at
+            && p.from == now
+            && p.waited < KAKAO_PENDING_PATIENCE
+        {
+            p.waited += 1;
+            return None;
+        }
+        if self.moves >= KAKAO_MAX_MOVES {
             return None;
         }
         self.moves += 1;
-        self.pending = Some(at);
+        self.pending = Some(Pending {
+            at,
+            from: now,
+            waited: 0,
+        });
         Some(at)
     }
 
@@ -284,7 +308,8 @@ fn adopt_shadow(state: &mut State, window: WindowId) {
     }
 }
 
-/// Events only from the thread that owns the popup (its shadow is on the same thread).
+/// Events only from the thread that owns the popup. The shadow is assumed to be on the
+/// same thread (unverified); if it is not, it is never adopted and just stays behind.
 fn popup_hooks(pid: u32, tid: u32) -> Option<[Hook; 3]> {
     // 0 would turn this into a global hook.
     if pid == 0 || tid == 0 {
@@ -305,20 +330,24 @@ fn reconcile(state: &mut State) {
     let Some(popup) = state.popup.as_mut() else {
         return;
     };
-    let Some(info) =
-        query_window(popup.window.id).filter(|i| popup.window.is(i, KAKAO_POPUP_CLASS))
-    else {
+    if !popup.window.still_ours(KAKAO_POPUP_CLASS) {
         // Gone, or the handle now belongs to another window: stop, never move it.
         state.popup = None;
         state.shadow = None;
         return;
+    }
+    // A failed read is skipped; the next location event tries again.
+    let (Some(rect), Some(area)) = (window_rect(popup.window.id), work_area(popup.window.id))
+    else {
+        return;
     };
-    let target = popup_target(&info, state.anchor, state.offset);
-    popup.window.steer(info.rect, target);
+    let target = popup_target(rect, area, state.anchor, state.offset);
+    popup.window.steer(rect, target);
     if let Some(shadow) = state.shadow.as_mut() {
-        match query_window(shadow.id).filter(|i| shadow.is(i, KAKAO_SHADOW_CLASS)) {
-            Some(s) => shadow.steer(s.rect, shadow_target(target)),
-            None => state.shadow = None,
+        if !shadow.still_ours(KAKAO_SHADOW_CLASS) {
+            state.shadow = None;
+        } else if let Some(rect) = window_rect(shadow.id) {
+            shadow.steer(rect, shadow_target(target));
         }
     }
 }
@@ -424,6 +453,15 @@ mod tests {
         // Landed, then Kakao put it back: move again.
         assert_eq!(t.next_move(there, at), None);
         assert_eq!(t.next_move(kakao, at), Some(at));
+        // Kakao's next animation step lands after ours and we never see ours: the
+        // corner rect differs from the one we sent from, so resend.
+        let next_step = Rect { top: 1249, ..kakao };
+        assert_eq!(t.next_move(next_step, at), Some(at));
+        // The same rect for longer than the patience: give up waiting and resend.
+        for _ in 0..KAKAO_PENDING_PATIENCE {
+            assert_eq!(t.next_move(next_step, at), None);
+        }
+        assert_eq!(t.next_move(next_step, at), Some(at));
         // Cap.
         t.moves = KAKAO_MAX_MOVES;
         t.pending = None;
@@ -434,10 +472,11 @@ mod tests {
     fn target_follows_current_height_and_shadow_offset() {
         let offset = Point { x: -10, y: -10 };
         // Bottom-right with a growing window: left stays, top follows the height.
-        let at = |h| popup_target(&info("c", "e", 0, 0, 310, h), Anchor::BottomRight, offset);
+        let size = |h| info("c", "e", 0, 0, 310, h).rect;
+        let at = |h| popup_target(size(h), AREA, Anchor::BottomRight, offset);
         assert_eq!(at(130), Point { x: 2240, y: 1252 });
         assert_eq!(at(65), Point { x: 2240, y: 1317 });
-        let top = popup_target(&info("c", "e", 0, 0, 310, 130), Anchor::TopLeft, offset);
+        let top = popup_target(size(130), AREA, Anchor::TopLeft, offset);
         assert_eq!(top, Point { x: 0, y: 0 });
         assert_eq!(shadow_target(top), Point { x: -4, y: -3 });
     }

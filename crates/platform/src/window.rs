@@ -52,14 +52,7 @@ pub fn query_window(id: WindowId) -> Option<WindowInfo> {
     let (pid, tid) = process_and_thread(id)?;
     let class = class_name(id)?;
 
-    let mut rect = RECT::default();
-    // SAFETY: `rect` is a valid out pointer.
-    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-        return None;
-    }
-
-    // SAFETY: plain query; with DEFAULTTONEAREST any hwnd value is accepted.
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let rect = window_rect(id)?;
 
     let mut cloaked = 0u32;
     // SAFETY: the out buffer is a u32 and its exact size is passed.
@@ -78,8 +71,8 @@ pub fn query_window(id: WindowId) -> Option<WindowInfo> {
     Some(WindowInfo {
         class,
         exe: exe_name(pid)?,
-        rect: to_rect(rect),
-        work_area: monitor_info(monitor)?.work_area,
+        rect,
+        work_area: work_area(id)?,
         cloaked: cloaked != 0,
         pid,
         tid,
@@ -104,6 +97,19 @@ pub(crate) fn class_name(id: WindowId) -> Option<String> {
         return None;
     }
     Some(String::from_utf16_lossy(class.get(..len as usize)?))
+}
+
+pub(crate) fn window_rect(id: WindowId) -> Option<Rect> {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid out pointer; a stale hwnd returns 0.
+    (unsafe { GetWindowRect(id.hwnd(), &mut rect) } != 0).then(|| to_rect(rect))
+}
+
+/// Work area of the monitor the window is on (or nearest to).
+pub(crate) fn work_area(id: WindowId) -> Option<Rect> {
+    // SAFETY: plain query; with DEFAULTTONEAREST any hwnd value is accepted.
+    let monitor = unsafe { MonitorFromWindow(id.hwnd(), MONITOR_DEFAULTTONEAREST) };
+    Some(monitor_info(monitor)?.work_area)
 }
 
 /// `(pid, tid)` of the thread that created the window.

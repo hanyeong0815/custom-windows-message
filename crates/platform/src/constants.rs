@@ -34,3 +34,6 @@ pub(crate) const KAKAO_SHADOW_HEIGHT_SLACK: i32 = 16;
 /// Per window (popup and shadow each): stops a tug-of-war if Kakao keeps
 /// re-placing its window against us.
 pub(crate) const KAKAO_MAX_MOVES: u32 = 200;
+/// Events to wait for an asynchronous move to land while the window still shows the
+/// rect it was sent from, before sending it again.
+pub(crate) const KAKAO_PENDING_PATIENCE: u32 = 2;
