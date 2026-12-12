@@ -26,6 +26,8 @@ pub struct MenuItem {
 /// The tray icon of the running app. Removed on drop.
 pub struct Tray {
     data: NOTIFYICONDATAW,
+    /// Title of the app's own balloons: the tooltip.
+    title: String,
 }
 
 impl Tray {
@@ -43,7 +45,10 @@ impl Tray {
             ..Default::default()
         };
         copy_wide(&mut data.szTip, tooltip);
-        Tray { data }
+        Tray {
+            data,
+            title: tooltip.to_string(),
+        }
     }
 
     /// Adds the icon. Fails if the taskbar does not exist yet; `TaskbarCreated`
@@ -56,6 +61,11 @@ impl Tray {
     pub(crate) fn remove(&self) {
         // SAFETY: same initialized struct as for NIM_ADD.
         unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data) };
+    }
+
+    /// A balloon titled like the tooltip.
+    pub(crate) fn balloon(&self, text: &str) {
+        self.notify(&self.title, text);
     }
 
     /// Shows a balloon, which Windows 11 renders as a toast.
