@@ -1,0 +1,18 @@
+[package]
+# Settings app (FR-11). The package name is the exe name the resident app looks for.
+name = "custom-windows-message-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+# Same manifest and linker flags as the resident exe.
+build = "../core/build.rs"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+config = { path = "../config" }
+placement = { path = "../placement" }
+platform = { path = "../platform" }

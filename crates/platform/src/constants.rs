@@ -6,3 +6,8 @@ pub(crate) const TOAST_EXE: &str = "ShellExperienceHost.exe";
 pub(crate) const WINDOWS_11_BUILD: u32 = 22000;
 /// Opened from the system directory only, never via the search path.
 pub(crate) const NOTEPAD_EXE: &str = "notepad.exe";
+/// A text toast at 96 DPI (docs/poc/phase0-results.md); used for the preview.
+pub const TOAST_SIZE_96DPI: crate::Size = crate::Size {
+    width: 396,
+    height: 152,
+};
