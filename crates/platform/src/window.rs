@@ -50,13 +50,7 @@ pub struct WindowInfo {
 pub fn query_window(id: WindowId) -> Option<WindowInfo> {
     let hwnd = id.hwnd();
     let (pid, tid) = process_and_thread(id)?;
-
-    let mut class = [0u16; 256];
-    // SAFETY: the buffer is valid for the length passed; a stale hwnd returns 0.
-    let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    if len <= 0 {
-        return None;
-    }
+    let class = class_name(id)?;
 
     let mut rect = RECT::default();
     // SAFETY: `rect` is a valid out pointer.
@@ -82,7 +76,7 @@ pub fn query_window(id: WindowId) -> Option<WindowInfo> {
     }
 
     Some(WindowInfo {
-        class: String::from_utf16_lossy(class.get(..len as usize)?),
+        class,
         exe: exe_name(pid)?,
         rect: to_rect(rect),
         work_area: monitor_info(monitor)?.work_area,
@@ -99,6 +93,17 @@ pub fn move_window(id: WindowId, to: Point) -> bool {
     let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     // SAFETY: only repositions; an invalid or protected hwnd makes the call fail.
     unsafe { SetWindowPos(id.hwnd(), null_mut(), to.x, to.y, 0, 0, flags) != 0 }
+}
+
+/// Window class name. Cheap (no process handle), so use it to reject windows early.
+pub(crate) fn class_name(id: WindowId) -> Option<String> {
+    let mut class = [0u16; 256];
+    // SAFETY: the buffer is valid for the length passed; a stale hwnd returns 0.
+    let len = unsafe { GetClassNameW(id.hwnd(), class.as_mut_ptr(), class.len() as i32) };
+    if len <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(class.get(..len as usize)?))
 }
 
 /// `(pid, tid)` of the thread that created the window.

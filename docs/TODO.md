@@ -56,7 +56,7 @@ PoC 체크리스트 (요건서 §8)
 ## Phase 2 — 확장 (33%)
 
 - [x] FR-11 설정 앱 (별도 exe, 미리보기, 테스트 알림)
-- [ ] FR-12 LINE·카카오톡 팝업 이동 (LINE 우선) — 보류: 팝업 식별 조건 필요 (C-06)
+- [ ] FR-12 LINE·카카오톡 팝업 이동 (LINE 우선) — 진행 중: 카카오 PoC (`docs/design/popup-fr12.md`, `docs/poc/phase2-kakao-popup-capture.md`), LINE 미착수
 - [ ] FR-13 앱별 규칙 — 보류: FR-12 선행, 토스트는 발신 앱 식별 불가
 
 ## Phase 3 — 옵트인 모듈 B (0%)
