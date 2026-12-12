@@ -27,7 +27,7 @@ impl WindowId {
         Self(hwnd as isize)
     }
 
-    fn hwnd(self) -> HWND {
+    pub(crate) fn hwnd(self) -> HWND {
         self.0 as HWND
     }
 }
