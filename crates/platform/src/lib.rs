@@ -25,7 +25,7 @@ pub use os_version::{os_build, ui_language};
 pub use placement::{Point, Rect, Size};
 pub use shell::{InstanceGuard, open_in_notepad, single_instance};
 pub use toast_locator::{ToastLocator, toast_locator_for};
-pub use tray::{MenuItem, Tray};
+pub use tray::MenuItem;
 pub use window::{WindowId, WindowInfo, move_window, query_window};
 
 /// NUL-terminated UTF-16, the string form the `...W` Win32 functions expect.

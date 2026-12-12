@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use std::{fs, process};
 
 use platform::{
-    App, Flow, MenuItem, Point, Tray, WindowEvent, WindowId, autostart, cursor_monitor,
+    App, Flow, MenuItem, Point, WindowEvent, WindowId, autostart, cursor_monitor,
     foreground_monitor, monitors, move_window, os_build, query_window, run, single_instance,
     toast_locator_for,
 };
@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 // ---- harness ---------------------------------------------------------------
 
-type OnStarted = Box<dyn FnMut(&Tray)>;
+type OnStarted = Box<dyn FnMut() -> Vec<String>>;
 type OnWindow = Box<dyn FnMut(WindowEvent, WindowId) -> bool>;
 type OnChange = Box<dyn FnMut()>;
 
@@ -51,7 +51,7 @@ struct TestApp {
 impl Default for TestApp {
     fn default() -> Self {
         TestApp {
-            started: Box::new(|_| {}),
+            started: Box::new(Vec::new),
             window: Box::new(|_, _| false),
             changed: Box::new(|| {}),
         }
@@ -65,15 +65,18 @@ impl App for TestApp {
     fn menu(&mut self) -> Vec<MenuItem> {
         Vec::new()
     }
-    fn command(&mut self, _id: u32, _tray: &Tray) -> Flow {
+    fn command(&mut self, _id: u32) -> Flow {
         Flow::Continue
     }
-    fn files_changed(&mut self, _tray: &Tray) {
+    fn files_changed(&mut self) -> Option<String> {
         (self.changed)();
+        None
     }
-    fn watch_lost(&mut self, _tray: &Tray) {}
-    fn started(&mut self, tray: &Tray, _watching: bool) {
-        (self.started)(tray);
+    fn watch_lost(&mut self) -> String {
+        String::new()
+    }
+    fn started(&mut self, _watching: bool) -> Vec<String> {
+        (self.started)()
     }
 }
 
@@ -192,8 +195,9 @@ fn run_with_driver<T: Send + 'static>(
 
     let watchdog = Watchdog::new(Duration::from_secs(30));
     let app = TestApp {
-        started: Box::new(move |_| {
+        started: Box::new(move || {
             let _ = started_tx.send(());
+            Vec::new()
         }),
         changed: Box::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -246,7 +250,7 @@ fn balloon_toast_is_detected_moved_and_released() {
     let state = Rc::clone(&seen);
     let tid = thread_id();
     let app = TestApp {
-        started: Box::new(|tray| tray.notify("platform test", "integration test toast")),
+        started: Box::new(|| vec!["integration test toast".into()]),
         window: Box::new(move |event, window| {
             let mut seen = state.borrow_mut();
             match event {
@@ -385,7 +389,7 @@ fn display_and_work_area_changes_report_moved_only_while_following() {
 
     let mut toast = None;
     let app = TestApp {
-        started: Box::new(|tray| tray.notify("platform test", "display change test toast")),
+        started: Box::new(|| vec!["display change test toast".into()]),
         window: Box::new(move |event, window| match event {
             WindowEvent::Uncloaked => {
                 let is_toast =
@@ -493,7 +497,10 @@ fn repeated_run_does_not_leak_handles() {
     let _watchdog = Watchdog::new(Duration::from_secs(60));
     let once = || {
         let app = TestApp {
-            started: Box::new(move |_| close_loop(tid)),
+            started: Box::new(move || {
+                close_loop(tid);
+                Vec::new()
+            }),
             ..Default::default()
         };
         run(Box::new(app), "platform test", &dir.0).expect("run() failed");
@@ -537,14 +544,19 @@ impl App for MenuApp {
         .map(|(id, label, checked)| MenuItem { id, label, checked })
         .into()
     }
-    fn command(&mut self, id: u32, _tray: &Tray) -> Flow {
+    fn command(&mut self, id: u32) -> Flow {
         self.commands.borrow_mut().push(id);
         Flow::Quit
     }
-    fn files_changed(&mut self, _tray: &Tray) {}
-    fn watch_lost(&mut self, _tray: &Tray) {}
-    fn started(&mut self, _tray: &Tray, _watching: bool) {
+    fn files_changed(&mut self) -> Option<String> {
+        None
+    }
+    fn watch_lost(&mut self) -> String {
+        String::new()
+    }
+    fn started(&mut self, _watching: bool) -> Vec<String> {
         let _ = self.started.send(());
+        Vec::new()
     }
 }
 

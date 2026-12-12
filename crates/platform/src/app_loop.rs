@@ -4,6 +4,8 @@
 //! user data, so the state is in thread-locals. A callback can arrive while another
 //! one is still running (menus and some API calls pump messages), so the app is only
 //! reached through `try_borrow_mut`: a re-entrant event is dropped, never a panic.
+//! So the app never shows balloons itself: it returns their text, and they are shown
+//! after the borrow has ended.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -22,12 +24,12 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_UNCLOAKED, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
-    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
-    SPI_SETWORKAREA, TranslateMessage, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION,
-    WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
+    CHILDID_SELF, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_UNCLOAKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    OBJID_WINDOW, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
+    RegisterWindowMessageW, SPI_SETWORKAREA, TranslateMessage, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
 };
 
 use crate::tray::{MenuItem, Tray};
@@ -48,6 +50,8 @@ pub enum WindowEvent {
 
 pub enum Flow {
     Continue,
+    /// Continue, and show this text in a balloon.
+    Notify(String),
     Quit,
 }
 
@@ -57,14 +61,17 @@ pub trait App {
     /// is cloaked. Only one window is watched at a time; the latest wins.
     fn window_event(&mut self, event: WindowEvent, window: WindowId) -> bool;
     fn menu(&mut self) -> Vec<MenuItem>;
-    fn command(&mut self, id: u32, tray: &Tray) -> Flow;
+    fn command(&mut self, id: u32) -> Flow;
     /// Something in the watched folder changed. May fire more than once per save.
-    fn files_changed(&mut self, tray: &Tray);
+    /// Returns the text of a balloon to show, if any.
+    fn files_changed(&mut self) -> Option<String>;
     /// The folder watch broke while running: `files_changed` will not come again.
-    fn watch_lost(&mut self, tray: &Tray);
+    /// Returns the text of a balloon to show.
+    fn watch_lost(&mut self) -> String;
     /// Called once after the tray exists and the folder watch is set up.
     /// `watching` is false if the folder cannot be watched: `files_changed` never comes.
-    fn started(&mut self, tray: &Tray, watching: bool);
+    /// Returns the texts of the balloons to show, in order.
+    fn started(&mut self, watching: bool) -> Vec<String>;
 }
 
 thread_local! {
@@ -90,7 +97,14 @@ pub fn run(app: Box<dyn App>, tooltip: &str, watch_dir: &Path) -> io::Result<()>
     .ok_or_else(|| io::Error::other("SetWinEventHook failed"))?;
 
     // SAFETY: the string is NUL-terminated.
-    TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
+    let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+    TASKBAR_CREATED.set(taskbar_created);
+    if taskbar_created != 0 {
+        // If the user runs us elevated, UIPI would block Explorer's broadcast. Only
+        // this one message is let through.
+        // SAFETY: our own window; the optional result pointer may be null.
+        unsafe { ChangeWindowMessageFilterEx(window.0, taskbar_created, MSGFLT_ALLOW, null_mut()) };
+    }
     APP.set(Some(app));
     // Armed before `started`: a change made after the app reads the file in
     // `started` is reported, an earlier one is covered by that read.
@@ -99,7 +113,9 @@ pub fn run(app: Box<dyn App>, tooltip: &str, watch_dir: &Path) -> io::Result<()>
     TRAY.set(Some(Rc::clone(&tray)));
     tray.add();
     let watching = watch.is_some();
-    with_app(|app| app.started(&tray, watching));
+    for text in with_app(|app| app.started(watching)).unwrap_or_default() {
+        tray.balloon(&text);
+    }
     drop(tray); // the thread-local now holds the only reference
 
     let result = message_loop(watch);
@@ -129,12 +145,12 @@ fn message_loop(mut watch: Option<ChangeWatch>) -> io::Result<()> {
             if lost {
                 watch = None; // a handle that stays signaled would spin the loop
             }
-            if let Some(tray) = current_tray() {
-                with_app(|app| app.files_changed(&tray));
-                // Reported once: without a watch this branch is not reached again.
-                if lost {
-                    with_app(|app| app.watch_lost(&tray));
-                }
+            if let Some(text) = with_app(|app| app.files_changed()).flatten() {
+                balloon(&text);
+            }
+            // Reported once: without a watch this branch is not reached again.
+            if lost && let Some(text) = with_app(|app| app.watch_lost()) {
+                balloon(&text);
             }
         }
         // Window messages and out-of-context WinEvents are delivered in here.
@@ -162,6 +178,14 @@ fn with_app<T>(f: impl FnOnce(&mut dyn App) -> T) -> Option<T> {
 
 fn current_tray() -> Option<Rc<Tray>> {
     TRAY.with(|cell| cell.try_borrow().ok()?.clone())
+}
+
+/// Must not be called inside `with_app`: `Shell_NotifyIconW` can deliver events while
+/// it waits, and they would be dropped.
+fn balloon(text: &str) {
+    if let Some(tray) = current_tray() {
+        tray.balloon(text);
+    }
 }
 
 fn watched_window() -> Option<WindowId> {
@@ -288,9 +312,11 @@ fn open_menu() {
     let Some(id) = tray.show_menu(&items) else {
         return;
     };
-    if let Some(Flow::Quit) = with_app(|app| app.command(id, &tray)) {
+    match with_app(|app| app.command(id)) {
+        Some(Flow::Notify(text)) => tray.balloon(&text),
         // SAFETY: no preconditions.
-        unsafe { PostQuitMessage(0) };
+        Some(Flow::Quit) => unsafe { PostQuitMessage(0) },
+        Some(Flow::Continue) | None => {}
     }
 }
 

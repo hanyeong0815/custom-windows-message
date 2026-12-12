@@ -11,9 +11,7 @@ mod text;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use platform::{
-    App, Flow, MenuItem, ToastLocator, Tray, WindowEvent, WindowId, WindowInfo, autostart,
-};
+use platform::{App, Flow, MenuItem, ToastLocator, WindowEvent, WindowId, WindowInfo, autostart};
 
 use crate::geometry::{find_monitor, monitor_number, target};
 use crate::session::Session;
@@ -143,50 +141,49 @@ impl App for Resident {
         ]
     }
 
-    fn command(&mut self, id: u32, tray: &Tray) -> Flow {
+    fn command(&mut self, id: u32) -> Flow {
         let result = match id {
             PAUSE => {
                 self.paused = !self.paused;
                 Ok(())
             }
             OPEN_SETTINGS => self.open_settings(),
-            TEST => {
-                tray.notify(APP_NAME, self.text().test_notification);
-                Ok(())
-            }
+            TEST => return Flow::Notify(self.text().test_notification.to_string()),
             AUTOSTART => self.toggle_autostart(),
             EXIT => return Flow::Quit,
             _ => Ok(()),
         };
         // `Result` is Rust's checked exception as a return value.
-        if let Err(error) = result {
-            tray.notify(APP_NAME, &error.to_string());
-        }
-        Flow::Continue
-    }
-
-    fn files_changed(&mut self, tray: &Tray) {
-        if let Some(error) = self.settings.reload() {
-            let prefix = self.text().not_applied;
-            tray.notify(APP_NAME, &format!("{prefix}{error}"));
+        match result {
+            Ok(()) => Flow::Continue,
+            Err(error) => Flow::Notify(error.to_string()),
         }
     }
 
-    fn watch_lost(&mut self, tray: &Tray) {
-        tray.notify(APP_NAME, self.text().watch_lost);
+    fn files_changed(&mut self) -> Option<String> {
+        let error = self.settings.reload()?;
+        // After the reload: the new file may name another language.
+        let prefix = self.text().not_applied;
+        Some(format!("{prefix}{error}"))
     }
 
-    fn started(&mut self, tray: &Tray, watching: bool) {
+    fn watch_lost(&mut self) -> String {
+        self.text().watch_lost.to_string()
+    }
+
+    fn started(&mut self, watching: bool) -> Vec<String> {
         if !watching {
             self.startup_warnings
                 .push(self.text().cannot_watch.to_string());
         }
+        let mut balloons = Vec::new();
         if !self.startup_warnings.is_empty() {
-            tray.notify(APP_NAME, &self.startup_warnings.join("\n"));
+            balloons.push(self.startup_warnings.join("\n"));
             self.startup_warnings.clear();
         }
         // Saves made between the first read in `main` and the watch being armed.
-        self.files_changed(tray);
+        balloons.extend(self.files_changed());
+        balloons
     }
 }
 
@@ -233,5 +230,39 @@ fn main() -> ExitCode {
     match platform::run(Box::new(app), APP_NAME, &watch_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn started_returns_the_startup_warnings_then_the_reload_error() -> std::io::Result<()> {
+        let name = format!("cwm-core-{}-started.ini", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "oops")?;
+        let mut app = Resident {
+            exe: PathBuf::new(),
+            settings: Settings::new(path.clone()),
+            locator: None,
+            session: None,
+            paused: false,
+            startup_warnings: vec!["first".into()],
+        };
+        let t = app.text();
+
+        let balloons = app.started(false);
+        std::fs::remove_file(&path)?;
+
+        assert_eq!(
+            balloons,
+            [
+                format!("first\n{}", t.cannot_watch),
+                format!("{}line 1: missing '='", t.not_applied),
+            ]
+        );
+        assert!(matches!(app.command(TEST), Flow::Notify(s) if s == t.test_notification));
+        Ok(())
     }
 }
