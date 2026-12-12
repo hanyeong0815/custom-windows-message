@@ -24,3 +24,12 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
       - run: ./scripts/check-release.ps1
+
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2
