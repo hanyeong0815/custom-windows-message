@@ -16,3 +16,6 @@
 | 2026-12-11 | 링커 옵션 `/DEPENDENTLOADFLAG:0x800` 추가 | 포터블 실행 시 exe 폴더에 심은 DLL(dwmapi 등) 로드 차단 |
 | 2026-12-12 | 설정 앱 실행 인자는 `--portable`/`--appdata`만 (경로는 받지 않음) | 상주 앱과 설정 앱이 같은 설정 파일을 보게 함 |
 | 2026-12-12 | 설정 앱 저장은 기존 파일의 값만 바꾼다(주석 유지). 파싱 실패 시에는 기본 형식으로 다시 쓴다 | 사용자가 직접 쓴 주석 보존 (CHECKLIST C-17) |
+| 2026-12-12 | 사용자 결정: D-03 INI 유지, 오프셋은 화면 좌표 방향 유지, Phase 3 보류, 표시 언어는 한국어·일본어 추가 (C-08/C-09/C-12/C-18/C-07) | 체크리스트 선택 응답 |
+| 2026-12-12 | 카카오톡 팝업 수집: `EVA_Window_Dblclk` 310x130, WS_POPUP, EX=LAYERED\|TOOLWINDOW\|TOPMOST, 앱이 직접 슬라이드 애니메이션, 그림자 창 `KakaoTalkShadowWndClass` 동반 | scripts/capture-popup.ps1 실측 (FR-12 근거) |
+| 2026-12-12 | FR-12 카카오톡 팝업 이동 PoC 착수 (`kakao_popup_probe`, 설계 `docs/design/popup-fr12.md`) | 사용자 승인 ("시작해주고"), Phase 2 작업 |
