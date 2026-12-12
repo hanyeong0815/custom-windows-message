@@ -9,37 +9,45 @@ mod geometry;
 #[path = "../../core/src/settings.rs"]
 #[allow(dead_code)] // `create_default` is only used by the resident exe.
 mod store;
+#[path = "../../core/src/text.rs"]
+#[allow(dead_code)] // The resident app's strings are in the same table.
+mod text;
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use config::{Anchor, Config, MonitorMode};
+use config::{Anchor, Config, Language, MonitorMode};
 use platform::{FormAction, FormReply, FormValues, Monitor, Rect, TOAST_SIZE_96DPI};
 
 use crate::geometry::{find_monitor, monitor_number, target};
-
-const TITLE: &str = "custom-windows-message settings";
+use crate::text::{Text, text};
 
 /// The entries of the monitor list. `current` stays selectable even if that monitor
 /// is not connected now, so that saving does not silently change it.
-fn monitor_choices(monitors: &[Monitor], current: MonitorMode) -> (Vec<String>, Vec<MonitorMode>) {
+fn monitor_choices(
+    monitors: &[Monitor],
+    current: MonitorMode,
+    t: &Text,
+) -> (Vec<String>, Vec<MonitorMode>) {
     let mut choices = vec![
-        ("Primary".to_string(), MonitorMode::Primary),
-        ("Mouse cursor".to_string(), MonitorMode::Cursor),
-        ("Foreground window".to_string(), MonitorMode::Foreground),
+        (t.primary.to_string(), MonitorMode::Primary),
+        (t.cursor.to_string(), MonitorMode::Cursor),
+        (t.foreground.to_string(), MonitorMode::Foreground),
     ];
     let mut numbers: Vec<u32> = monitors.iter().map(|m| m.number).collect();
     numbers.retain(|n| (1..=64).contains(n));
     numbers.sort_unstable();
     for number in numbers {
-        choices.push((format!("Display {number}"), MonitorMode::Number(number)));
+        let label = format!("{}{number}", t.display);
+        choices.push((label, MonitorMode::Number(number)));
     }
     if let MonitorMode::Number(number) = current
         && !choices.iter().any(|(_, mode)| *mode == current)
     {
-        choices.push((format!("Display {number} (not connected)"), current));
+        let label = format!("{}{number}{}", t.display, t.not_connected);
+        choices.push((label, current));
     }
     choices.into_iter().unzip()
 }
@@ -54,7 +62,12 @@ fn to_values(config: &Config, modes: &[MonitorMode]) -> FormValues {
     }
 }
 
-fn to_config(values: &FormValues, modes: &[MonitorMode]) -> Result<Config, String> {
+fn to_config(
+    values: &FormValues,
+    modes: &[MonitorMode],
+    language: Language,
+    t: &Text,
+) -> Result<Config, String> {
     // Validated by the file parser, so the app and the file accept the same values.
     let offset = |label: &str, text: &str| {
         // A comment sign would make the parser silently ignore the rest.
@@ -62,14 +75,15 @@ fn to_config(values: &FormValues, modes: &[MonitorMode]) -> Result<Config, Strin
             .then(|| config::parse(&format!("offset_x = {text}")).ok())
             .flatten()
             .map(|c| c.offset_x)
-            .ok_or_else(|| format!("{label}: enter a whole number from -10000 to 10000."))
+            .ok_or_else(|| format!("{label}{}", t.enter_offset))
     };
     Ok(Config {
         enabled: values.enabled,
-        anchor: *Anchor::ALL.get(values.anchor).ok_or("Choose a position.")?,
-        offset_x: offset("Offset X", &values.offset_x)?,
-        offset_y: offset("Offset Y", &values.offset_y)?,
-        monitor: *modes.get(values.monitor).ok_or("Choose a monitor.")?,
+        anchor: *Anchor::ALL.get(values.anchor).ok_or(t.choose_position)?,
+        offset_x: offset(t.offset_x_name, &values.offset_x)?,
+        offset_y: offset(t.offset_y_name, &values.offset_y)?,
+        monitor: *modes.get(values.monitor).ok_or(t.choose_monitor)?,
+        language,
     })
 }
 
@@ -94,7 +108,15 @@ fn preview_rect(config: &Config, monitor: Monitor) -> Rect {
 /// The new file, keeping the comments of the one at `path`.
 fn contents(path: &Path, config: &Config) -> io::Result<String> {
     let text = match store::read(path) {
-        Ok(Some(old)) => config::update_ini(&old, config),
+        Ok(Some(old)) => {
+            // The window has no language control: keep what the file says now.
+            let language = config::parse(&old).map_or(config.language, |c| c.language);
+            let config = Config {
+                language,
+                ..*config
+            };
+            config::update_ini(&old, &config)
+        }
         Ok(None) => config::to_ini(config),
         // Too large or not UTF-8: nothing the resident app could use.
         Err(error) if error.kind() == io::ErrorKind::Other => config::to_ini(config),
@@ -128,14 +150,16 @@ fn respond(
     values: &FormValues,
     modes: &[MonitorMode],
     path: &Path,
+    language: Language,
+    t: &Text,
 ) -> FormReply {
     if action == FormAction::TestNotification {
         return FormReply::Notify {
-            title: TITLE.to_string(),
-            text: "This is a test notification.".to_string(),
+            title: t.title.to_string(),
+            text: t.test_notification.to_string(),
         };
     }
-    let config = match to_config(values, modes) {
+    let config = match to_config(values, modes, language, t) {
         Ok(config) => config,
         Err(message) => return FormReply::Status(message),
     };
@@ -143,12 +167,12 @@ fn respond(
         let number = monitor_number(config.monitor);
         return match find_monitor(&platform::monitors(), number) {
             Some(monitor) => FormReply::Preview(preview_rect(&config, monitor)),
-            None => FormReply::Status("No monitor found.".to_string()),
+            None => FormReply::Status(t.no_monitor.to_string()),
         };
     }
     FormReply::Status(match save(path, &config) {
-        Ok(()) => "Saved.".to_string(),
-        Err(error) => format!("Not saved: {error}"),
+        Ok(()) => t.saved.to_string(),
+        Err(error) => format!("{}{error}", t.not_saved),
     })
 }
 
@@ -169,19 +193,20 @@ fn main() -> ExitCode {
     let path = config::locate_for(mode.as_deref(), &exe_dir, appdata.as_deref());
     let mut file = store::Settings::new(path);
     // On an error `file.config` stays the default.
-    let status = file.reload().map_or_else(String::new, |error| {
-        format!(
-            "Settings file error, showing defaults (Save replaces it if it can be read): {error}"
-        )
-    });
+    let error = file.reload();
+    // Chosen once: the window keeps its language until it is closed.
+    let language = file.config.language;
+    let t = text(language, platform::ui_language());
+    let status = error.map_or_else(String::new, |error| format!("{}{error}", t.file_error));
 
-    let (labels, modes) = monitor_choices(&platform::monitors(), file.config.monitor);
+    let (labels, modes) = monitor_choices(&platform::monitors(), file.config.monitor, t);
     let initial = to_values(&file.config, &modes);
     let path = file.path;
     // `move`: the closure takes ownership of `modes` and `path`. A Java lambda only
     // captures references; here nothing else can use the two afterwards.
-    let handler = move |action, values: &FormValues| respond(action, values, &modes, &path);
-    match platform::run_form(TITLE, &labels, initial, &status, handler) {
+    let handler =
+        move |action, values: &FormValues| respond(action, values, &modes, &path, language, t);
+    match platform::run_form(t.title, &t.form, &labels, initial, &status, handler) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
@@ -205,26 +230,34 @@ mod tests {
         }
     }
 
+    fn english() -> &'static Text {
+        text(Language::En, 0)
+    }
+
     #[test]
     fn values_round_trip_and_bad_input_is_rejected() {
+        let t = english();
         let config = Config {
             enabled: false,
             anchor: Anchor::MiddleRight,
             offset_x: -5,
             offset_y: 7,
             monitor: MonitorMode::Number(3),
+            language: Language::Ja,
         };
-        let (labels, modes) = monitor_choices(&[monitor(1, 96)], config.monitor);
+        let (labels, modes) = monitor_choices(&[monitor(1, 96)], config.monitor, t);
         assert_eq!(
             labels.last().map(String::as_str),
             Some("Display 3 (not connected)")
         );
         let mut values = to_values(&config, &modes);
-        assert_eq!(to_config(&values, &modes), Ok(config));
+        assert_eq!(to_config(&values, &modes, Language::Ja, t), Ok(config));
 
         for bad in ["", "abc", "10001", "5 # x", "5;"] {
             values.offset_y = bad.to_string();
-            let error = to_config(&values, &modes).err().unwrap_or_default();
+            let error = to_config(&values, &modes, Language::Ja, t)
+                .err()
+                .unwrap_or_default();
             assert!(error.starts_with("Offset Y"), "{bad:?}: {error}");
         }
     }
@@ -279,6 +312,28 @@ mod tests {
         fs::write(&path, &full)?;
         assert!(save(&path, &config).is_err());
         assert_eq!(fs::read_to_string(&path)?, full);
+        fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn save_keeps_the_language_of_the_file() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cwm-settings-lang-{}", std::process::id()));
+        let path = dir.join("config.ini");
+        let language = |path: &Path| {
+            let text = fs::read_to_string(path)?;
+            Ok::<_, io::Error>(config::parse(&text).map(|c| c.language))
+        };
+        // No file yet: the value the window started with.
+        let started = Config {
+            language: Language::Ja,
+            ..Default::default()
+        };
+        save(&path, &started)?;
+        assert_eq!(language(&path)?, Ok(Language::Ja));
+        // Edited by hand while the window is open: the file wins.
+        fs::write(&path, "language = ko\r\n")?;
+        save(&path, &started)?;
+        assert_eq!(language(&path)?, Ok(Language::Ko));
         fs::remove_dir_all(&dir)
     }
 

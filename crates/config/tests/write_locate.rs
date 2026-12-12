@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use config::{
-    Anchor, Config, MonitorMode, locate, locate_for, mode_arg, parse, to_ini, update_ini,
+    Anchor, Config, Language, MonitorMode, locate, locate_for, mode_arg, parse, to_ini, update_ini,
 };
 
 #[test]
@@ -29,6 +29,8 @@ fn every_valid_config_survives_a_round_trip() {
                             offset_x,
                             offset_y,
                             monitor,
+                            // Only Auto and En come up here; lib.rs and parse.rs cover Ko and Ja.
+                            language: Language::ALL[(offset_x.unsigned_abs() % 4) as usize],
                         };
                         assert_eq!(parse(&to_ini(&config)), Ok(config), "{config:?}");
                     }
@@ -46,11 +48,12 @@ fn update_keeps_everything_but_the_values() {
         offset_x: -7,
         offset_y: 8,
         monitor: MonitorMode::Number(2),
+        language: Language::Ko,
     };
     let old = "\u{feff}# mine\r\n\r\n  Monitor=cursor;why = this\r\nOFFSET_X\t=  100  # x\r\n\
-               offset_x = 3\r\n# offset_y = 5\r\nanchor = Top-Left";
+               offset_x = 3\r\n# offset_y = 5\r\nLanguage=JA # l\r\nanchor = Top-Left";
     let new = "\u{feff}# mine\r\n\r\n  Monitor=2;why = this\r\nOFFSET_X\t=  -7  # x\r\n\
-               offset_x = -7\r\n# offset_y = 5\r\nanchor = bottom-left\r\n\
+               offset_x = -7\r\n# offset_y = 5\r\nLanguage=ko # l\r\nanchor = bottom-left\r\n\
                enabled = false\r\noffset_y = 8\r\n";
     assert_eq!(update_ini(old, &config), new);
 }
@@ -82,6 +85,7 @@ fn updated_text_always_parses_to_the_given_config() {
             offset_x: -10_000,
             offset_y: 10_000,
             monitor: MonitorMode::Foreground,
+            language: Language::Ja,
         },
     ];
     for old in existing {

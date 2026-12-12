@@ -18,10 +18,10 @@ mod window;
 
 pub use app_loop::{App, Flow, WindowEvent, run};
 pub use constants::TOAST_SIZE_96DPI;
-pub use form::{FormAction, FormReply, FormValues, focus_form, run_form};
+pub use form::{FormAction, FormLabels, FormReply, FormValues, focus_form, run_form};
 pub use kakao_popup::run_kakao_popup_probe;
 pub use monitor::{Monitor, cursor_monitor, foreground_monitor, monitors};
-pub use os_version::os_build;
+pub use os_version::{os_build, ui_language};
 pub use placement::{Point, Rect, Size};
 pub use shell::{InstanceGuard, open_in_notepad, single_instance};
 pub use toast_locator::{ToastLocator, toast_locator_for};

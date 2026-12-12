@@ -1,0 +1,42 @@
+# Release security check (REQUIREMENTS §10), run by CI with cargo-deny.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+
+[bans]
+multiple-versions = "warn"
+# The crates of this workspace depend on each other by path.
+wildcards = "allow"
+# NFR-S4 and NFR-P7: no networking, no async runtime. A new dependency needs
+# the user's approval anyway; this catches one that arrives transitively.
+deny = [
+    "async-std",
+    "curl",
+    "h2",
+    "http",
+    "hyper",
+    "isahc",
+    "mio",
+    "native-tls",
+    "openssl",
+    "quinn",
+    "reqwest",
+    "rustls",
+    "smol",
+    "socket2",
+    "tokio",
+    "tungstenite",
+    "ureq",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
