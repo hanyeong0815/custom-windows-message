@@ -19,3 +19,4 @@
 | 2026-12-12 | 사용자 결정: D-03 INI 유지, 오프셋은 화면 좌표 방향 유지, Phase 3 보류, 표시 언어는 한국어·일본어 추가 (C-08/C-09/C-12/C-18/C-07) | 체크리스트 선택 응답 |
 | 2026-12-12 | 카카오톡 팝업 수집: `EVA_Window_Dblclk` 310x130, WS_POPUP, EX=LAYERED\|TOOLWINDOW\|TOPMOST, 앱이 직접 슬라이드 애니메이션, 그림자 창 `KakaoTalkShadowWndClass` 동반 | scripts/capture-popup.ps1 실측 (FR-12 근거) |
 | 2026-12-12 | FR-12 카카오톡 팝업 이동 PoC 착수 (`kakao_popup_probe`, 설계 `docs/design/popup-fr12.md`) | 사용자 승인 ("시작해주고"), Phase 2 작업 |
+| 2026-12-13 | UI 언어: Windows 표시 언어를 자동으로 따르고 설정 파일 `language = auto\|en\|ko\|ja`로 덮어쓴다 (임시, CHECKLIST C-34) | 표시 언어가 ko/ja면 설정 없이 동작하고, 다른 언어의 Windows에서도 고를 수 있게 함. 설정 창의 선택 컨트롤은 요청 전까지 넣지 않음 |

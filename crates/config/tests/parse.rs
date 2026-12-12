@@ -80,7 +80,9 @@ fn monitor_number_range_is_inclusive() {
 
 #[test]
 fn empty_value_is_invalid_for_every_key() {
-    for key in ["enabled", "anchor", "offset_x", "offset_y", "monitor"] {
+    for key in [
+        "enabled", "anchor", "offset_x", "offset_y", "monitor", "language",
+    ] {
         for line in [format!("{key} ="), format!("{key} = # comment")] {
             assert!(
                 matches!(kind(&line), Some(ParseErrorKind::InvalidValue(_))),
@@ -135,5 +137,20 @@ fn every_anchor_name_and_enabled_false_map_correctly() {
     assert_eq!(
         config::parse("enabled = false").map(|c| c.enabled),
         Ok(false)
+    );
+}
+
+#[test]
+fn every_language_name_maps_correctly_and_a_wrong_one_reports_its_line() {
+    use config::Language::*;
+    // Round trips alone would not notice two names being swapped.
+    for (name, language) in [("Auto", Auto), ("EN", En), ("ko", Ko), ("Ja", Ja)] {
+        let parsed = parse(&format!("language = {name}"));
+        assert_eq!(parsed.map(|c| c.language), Ok(language), "{name}");
+    }
+    // A locale tag is the likely mistake.
+    assert_eq!(
+        parse("enabled = true\r\nlanguage = ko-KR\r\n").map_err(|e| e.to_string()),
+        Err("line 2: invalid value, expected auto, en, ko or ja".to_string())
     );
 }

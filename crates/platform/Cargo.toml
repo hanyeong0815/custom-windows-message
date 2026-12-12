@@ -10,6 +10,7 @@ placement = { path = "../placement" }
 windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",

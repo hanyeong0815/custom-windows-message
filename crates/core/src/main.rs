@@ -5,6 +5,8 @@
 mod geometry;
 mod session;
 mod settings;
+#[allow(dead_code)] // The settings app's strings are in the same table.
+mod text;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +18,7 @@ use platform::{
 use crate::geometry::{find_monitor, monitor_number, target};
 use crate::session::Session;
 use crate::settings::Settings;
+use crate::text::{Text, text};
 
 /// Window title of balloons, tray tooltip and name of the Run value.
 const APP_NAME: &str = "custom-windows-message";
@@ -41,6 +44,11 @@ struct Resident {
 }
 
 impl Resident {
+    /// Chosen anew for every menu and balloon, so a saved `language` applies at once.
+    fn text(&self) -> &'static Text {
+        text(self.settings.config.language, platform::ui_language())
+    }
+
     fn active(&self) -> bool {
         !self.paused && self.settings.config.enabled
     }
@@ -121,16 +129,17 @@ impl App for Resident {
 
     fn menu(&mut self) -> Vec<MenuItem> {
         let item = |id, label, checked| MenuItem { id, label, checked };
+        let t = self.text();
         vec![
-            item(PAUSE, if self.paused { "Resume" } else { "Pause" }, false),
-            item(OPEN_SETTINGS, "Open settings", false),
-            item(TEST, "Send test notification", false),
+            item(PAUSE, if self.paused { t.resume } else { t.pause }, false),
+            item(OPEN_SETTINGS, t.open_settings, false),
+            item(TEST, t.send_test, false),
             item(
                 AUTOSTART,
-                "Start with Windows",
+                t.autostart,
                 autostart::is_enabled(APP_NAME, &self.exe),
             ),
-            item(EXIT, "Exit", false),
+            item(EXIT, t.exit, false),
         ]
     }
 
@@ -142,7 +151,7 @@ impl App for Resident {
             }
             OPEN_SETTINGS => self.open_settings(),
             TEST => {
-                tray.notify(APP_NAME, "This is a test notification.");
+                tray.notify(APP_NAME, self.text().test_notification);
                 Ok(())
             }
             AUTOSTART => self.toggle_autostart(),
@@ -158,24 +167,19 @@ impl App for Resident {
 
     fn files_changed(&mut self, tray: &Tray) {
         if let Some(error) = self.settings.reload() {
-            tray.notify(
-                APP_NAME,
-                &format!("Settings not applied, keeping the previous ones: {error}"),
-            );
+            let prefix = self.text().not_applied;
+            tray.notify(APP_NAME, &format!("{prefix}{error}"));
         }
     }
 
     fn watch_lost(&mut self, tray: &Tray) {
-        tray.notify(
-            APP_NAME,
-            "Stopped watching the settings folder: restart to apply changes.",
-        );
+        tray.notify(APP_NAME, self.text().watch_lost);
     }
 
     fn started(&mut self, tray: &Tray, watching: bool) {
         if !watching {
             self.startup_warnings
-                .push("Cannot watch the settings folder: restart to apply changes.".to_string());
+                .push(self.text().cannot_watch.to_string());
         }
         if !self.startup_warnings.is_empty() {
             tray.notify(APP_NAME, &self.startup_warnings.join("\n"));
@@ -197,22 +201,25 @@ fn main() -> ExitCode {
     };
 
     let locator = platform::os_build().and_then(platform::toast_locator_for);
-    let mut startup_warnings = Vec::new();
-    if locator.is_none() {
-        startup_warnings
-            .push("This Windows version is not supported: toasts are not moved.".to_string());
-    }
-
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
     let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
     let path = config::locate(&exe_dir, appdata.as_deref());
-    if let Err(error) = settings::create_default(&path) {
-        startup_warnings.push(format!("Cannot create the settings file: {error}"));
-    }
+    let created = settings::create_default(&path);
     let watch_dir = path.parent().map(PathBuf::from).unwrap_or_default();
     let mut settings = Settings::new(path);
-    if let Some(error) = settings.reload() {
-        startup_warnings.push(format!("Settings error, using defaults: {error}"));
+    let loaded = settings.reload();
+
+    // Worded after the file is read: it may name the language.
+    let t = text(settings.config.language, platform::ui_language());
+    let mut startup_warnings = Vec::new();
+    if locator.is_none() {
+        startup_warnings.push(t.unsupported_windows.to_string());
+    }
+    if let Err(error) = created {
+        startup_warnings.push(format!("{}{error}", t.cannot_create_settings));
+    }
+    if let Some(error) = loaded {
+        startup_warnings.push(format!("{}{error}", t.using_defaults));
     }
 
     let app = Resident {

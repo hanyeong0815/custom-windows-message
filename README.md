@@ -27,6 +27,7 @@ anchor = top-center      # top-left ... bottom-right (9곳)
 offset_x = 0             # 물리 픽셀, + 는 오른쪽
 offset_y = 24            # 물리 픽셀, + 는 아래
 monitor = primary        # primary | cursor | foreground | 1..64 (DISPLAYn)
+language = auto          # auto (Windows 표시 언어) | en | ko | ja
 ```
 
 하지 않는 것: 알림 내용 읽기, 다른 프로세스에 코드 주입, 네트워크 통신, 관리자 권한 요구, 시스템 설정 변경.

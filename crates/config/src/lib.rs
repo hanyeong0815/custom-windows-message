@@ -57,6 +57,24 @@ pub enum MonitorMode {
     Number(u32),
 }
 
+/// UI language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    /// Follow the Windows display language.
+    Auto,
+    En,
+    Ko,
+    Ja,
+}
+
+impl Language {
+    /// Declaration order, so `ALL[language as usize] == language`.
+    pub const ALL: [Language; 4] = [Language::Auto, Language::En, Language::Ko, Language::Ja];
+}
+
+/// The spelling of `Language::ALL` in the file.
+const LANGUAGE_NAMES: [&str; 4] = ["auto", "en", "ko", "ja"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub enabled: bool,
@@ -66,6 +84,7 @@ pub struct Config {
     /// Physical pixels, screen direction (y grows down).
     pub offset_y: i32,
     pub monitor: MonitorMode,
+    pub language: Language,
 }
 
 impl Default for Config {
@@ -76,6 +95,7 @@ impl Default for Config {
             offset_x: 0,
             offset_y: 24,
             monitor: MonitorMode::Primary,
+            language: Language::Auto,
         }
     }
 }
@@ -88,6 +108,7 @@ anchor = top-center        # top-left ... bottom-right (top|middle|bottom + -lef
 offset_x = 0               # -10000..=10000, physical pixels, + is right
 offset_y = 24              # -10000..=10000, physical pixels, + is down
 monitor = primary          # primary | cursor | foreground | 1..=64 (DISPLAYn)
+language = auto            # auto (Windows display language) | en | ko | ja
 ";
 
 /// The settings file for `config`, with the comments of `DEFAULT_FILE`.
@@ -121,6 +142,11 @@ pub fn to_ini(config: &Config) -> String {
             &monitor,
             "primary | cursor | foreground | 1..=64 (DISPLAYn)",
         ),
+        line(
+            "language",
+            LANGUAGE_NAMES[config.language as usize],
+            "auto (Windows display language) | en | ko | ja",
+        ),
     ]
     .concat()
 }
@@ -147,8 +173,12 @@ pub fn update_ini(existing: &str, config: &Config) -> String {
         ("offset_x", config.offset_x.to_string()),
         ("offset_y", config.offset_y.to_string()),
         ("monitor", monitor_value(config.monitor)),
+        (
+            "language",
+            LANGUAGE_NAMES[config.language as usize].to_string(),
+        ),
     ];
-    let mut found = [false; 5];
+    let mut found = [false; 6];
     let body = existing.strip_prefix('\u{feff}').unwrap_or(existing);
     // The BOM, if there is one.
     let mut out = existing[..existing.len() - body.len()].to_string();
@@ -289,6 +319,7 @@ fn parse_line(config: &mut Config, line: &str) -> Result<(), ParseErrorKind> {
         "offset_x" => config.offset_x = parse_offset(value)?,
         "offset_y" => config.offset_y = parse_offset(value)?,
         "monitor" => config.monitor = parse_monitor(value)?,
+        "language" => config.language = parse_language(value)?,
         _ => return Err(ParseErrorKind::UnknownKey),
     }
     Ok(())
@@ -302,6 +333,14 @@ fn parse_anchor(value: &str) -> Result<Anchor, ParseErrorKind> {
         .ok_or(ParseErrorKind::InvalidValue(
             "top|middle|bottom followed by -left|-center|-right",
         ))
+}
+
+fn parse_language(value: &str) -> Result<Language, ParseErrorKind> {
+    LANGUAGE_NAMES
+        .iter()
+        .position(|&name| name == value)
+        .map(|index| Language::ALL[index])
+        .ok_or(ParseErrorKind::InvalidValue("auto, en, ko or ja"))
 }
 
 fn parse_offset(value: &str) -> Result<i32, ParseErrorKind> {
@@ -353,8 +392,10 @@ mod tests {
                 offset_x: -10_000,
                 offset_y: 10_000,
                 monitor: monitors[index % monitors.len()],
+                language: Language::ALL[index % Language::ALL.len()],
             };
             assert_eq!(anchor as usize, index);
+            assert_eq!(config.language as usize, index % Language::ALL.len());
             assert_eq!(parse(&to_ini(&config)), Ok(config));
         }
     }

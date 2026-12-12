@@ -34,6 +34,24 @@ use crate::app_loop::OwnedWindow;
 use crate::tray::Tray;
 use crate::{Rect, wide};
 
+/// The fixed texts of the window, in the language the caller chose.
+/// `&` marks the Alt shortcut.
+pub struct FormLabels {
+    pub enabled: &'static str,
+    pub position: &'static str,
+    /// Row-major from the top left.
+    pub anchors: [&'static str; 9],
+    pub offset_x: &'static str,
+    pub offset_y: &'static str,
+    pub monitor: &'static str,
+    pub preview: &'static str,
+    pub test: &'static str,
+    pub save: &'static str,
+    pub close: &'static str,
+    /// Status line while the preview is shown.
+    pub close_preview: &'static str,
+}
+
 /// What the window shows. Offsets are the text as typed; the handler validates it.
 pub struct FormValues {
     pub enabled: bool,
@@ -96,34 +114,47 @@ const CLIENT: (i32, i32) = (380, 272);
 struct Control {
     id: i32,
     class: &'static str,
-    text: &'static str,
     style: u32,
     /// x, y, width, height at 96 DPI.
     at: [i32; 4],
 }
 
-const fn control(
-    id: i32,
-    class: &'static str,
-    text: &'static str,
-    style: u32,
-    at: [i32; 4],
-) -> Control {
+const fn control(id: i32, class: &'static str, style: u32, at: [i32; 4]) -> Control {
     Control {
         id,
         class,
-        text,
         style,
         at,
     }
 }
 
 /// A position button: too narrow to show its text, which screen readers still read.
-const fn anchor(index: i32, text: &'static str) -> Control {
+const fn anchor(index: i32) -> Control {
     let group = if index == 0 { WS_GROUP } else { 0 };
-    let at = [96 + index % 3 * 34, 40 + index / 3 * 24, 16, 20];
+    let at = [108 + index % 3 * 34, 40 + index / 3 * 24, 16, 20];
     let style = BS_AUTORADIOBUTTON as u32 | group;
-    control(ANCHOR + index, "BUTTON", text, style, at)
+    control(ANCHOR + index, "BUTTON", style, at)
+}
+
+/// The text of the control `id`; empty for inputs and the status line.
+fn label(id: i32, labels: &FormLabels) -> &'static str {
+    match id {
+        ENABLED => labels.enabled,
+        LABEL => labels.position,
+        id if id == LABEL + 1 => labels.offset_x,
+        id if id == LABEL + 2 => labels.offset_y,
+        id if id == LABEL + 3 => labels.monitor,
+        PREVIEW => labels.preview,
+        TEST => labels.test,
+        SAVE => labels.save,
+        CLOSE => labels.close,
+        // An id below `ANCHOR` wraps to a huge index, which `get` rejects.
+        _ => labels
+            .anchors
+            .get((id - ANCHOR) as usize)
+            .copied()
+            .unwrap_or_default(),
+    }
 }
 
 const CHECKBOX: u32 = BS_AUTOCHECKBOX as u32 | WS_TABSTOP | WS_GROUP;
@@ -135,29 +166,29 @@ const DEFAULT_BUTTON: u32 = BS_DEFPUSHBUTTON as u32 | WS_TABSTOP;
 /// Creation order is the Tab order; each label precedes its input.
 #[rustfmt::skip]
 const CONTROLS: [Control; 22] = [
-    control(ENABLED, "BUTTON", "&Enabled", CHECKBOX, [12, 12, 200, 20]),
-    control(LABEL, "STATIC", "Position", WS_GROUP, [12, 42, 76, 20]),
-    anchor(0, "Top left"),
-    anchor(1, "Top center"),
-    anchor(2, "Top right"),
-    anchor(3, "Middle left"),
-    anchor(4, "Middle center"),
-    anchor(5, "Middle right"),
-    anchor(6, "Bottom left"),
-    anchor(7, "Bottom center"),
-    anchor(8, "Bottom right"),
-    control(LABEL + 1, "STATIC", "Offset &X", WS_GROUP, [12, 123, 76, 20]),
-    control(OFFSET_X, "EDIT", "", EDIT, [96, 120, 76, 23]),
-    control(LABEL + 2, "STATIC", "Offset &Y", 0, [192, 123, 60, 20]),
-    control(OFFSET_Y, "EDIT", "", EDIT, [260, 120, 76, 23]),
-    control(LABEL + 3, "STATIC", "&Monitor", 0, [12, 156, 76, 20]),
+    control(ENABLED, "BUTTON", CHECKBOX, [12, 12, 200, 20]),
+    control(LABEL, "STATIC", WS_GROUP, [12, 42, 92, 20]),
+    anchor(0),
+    anchor(1),
+    anchor(2),
+    anchor(3),
+    anchor(4),
+    anchor(5),
+    anchor(6),
+    anchor(7),
+    anchor(8),
+    control(LABEL + 1, "STATIC", WS_GROUP, [12, 123, 92, 20]),
+    control(OFFSET_X, "EDIT", EDIT, [108, 120, 68, 23]),
+    control(LABEL + 2, "STATIC", 0, [192, 123, 92, 20]),
+    control(OFFSET_Y, "EDIT", EDIT, [288, 120, 68, 23]),
+    control(LABEL + 3, "STATIC", 0, [12, 156, 92, 20]),
     // The height of a combo box includes its drop-down list.
-    control(MONITOR, "COMBOBOX", "", COMBO, [96, 152, 240, 200]),
-    control(STATUS, "STATIC", "", SS_NOPREFIX, [12, 184, 356, 48]),
-    control(PREVIEW, "BUTTON", "&Preview", BUTTON | WS_GROUP, [12, 236, 76, 26]),
-    control(TEST, "BUTTON", "&Test notification", BUTTON, [94, 236, 120, 26]),
-    control(SAVE, "BUTTON", "&Save", DEFAULT_BUTTON, [216, 236, 72, 26]),
-    control(CLOSE, "BUTTON", "Close", BUTTON, [296, 236, 72, 26]),
+    control(MONITOR, "COMBOBOX", COMBO, [108, 152, 248, 200]),
+    control(STATUS, "STATIC", SS_NOPREFIX, [12, 184, 356, 48]),
+    control(PREVIEW, "BUTTON", BUTTON | WS_GROUP, [12, 236, 96, 26]),
+    control(TEST, "BUTTON", BUTTON, [114, 236, 104, 26]),
+    control(SAVE, "BUTTON", DEFAULT_BUTTON, [224, 236, 68, 26]),
+    control(CLOSE, "BUTTON", BUTTON, [296, 236, 72, 26]),
 ];
 
 thread_local! {
@@ -171,6 +202,7 @@ thread_local! {
 /// `status` is the initial text of the status line.
 pub fn run_form(
     title: &str,
+    labels: &'static FormLabels,
     monitor_labels: &[String],
     initial: FormValues,
     status: &str,
@@ -187,7 +219,7 @@ pub fn run_form(
         } else {
             0
         };
-        create(c.class, c.text, style, ex_style, form.0, c.id)?;
+        create(c.class, label(c.id, labels), style, ex_style, form.0, c.id)?;
     }
     let preview_class = "custom-windows-message.preview";
     register(preview_class, Some(preview_proc), COLOR_HIGHLIGHT);
@@ -236,7 +268,7 @@ pub fn run_form(
                 FormReply::Status(text) => text,
                 FormReply::Preview(rect) => {
                     show_preview(preview.0, rect);
-                    "Click the preview to close it.".to_string()
+                    labels.close_preview.to_string()
                 }
                 FormReply::Notify { title: head, text } => {
                     let icon = tray.get_or_insert_with(|| {
